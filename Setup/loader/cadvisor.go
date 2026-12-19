@@ -51,8 +51,17 @@ func CheckCadvisorSupport(info *detector.SystemInfo) (supported bool, runtimeNam
 	if !info.HostPaths.SysReadable {
 		return false, "", "host /sys directory is not readable"
 	}
-	if !info.HostPaths.VarRunReadable && info.Containers.PreferredRuntime == "docker" && info.Containers.DockerSocketPath == "" {
-		return false, "", "host Docker socket /var/run/docker.sock is not accessible"
+	if info.Containers.PreferredRuntime == "docker" {
+		ds := info.Containers.DockerSocket
+		if ds.Path != "" && (!ds.Exists || !ds.IsUnixSocket || !ds.Accessible) {
+			if ds.Reason != "" {
+				return false, "docker", ds.Reason
+			}
+			return false, "docker", "Docker socket is not safely accessible"
+		}
+		if !info.HostPaths.VarRunReadable && info.Containers.DockerSocketPath == "" && ds.Path == "" {
+			return false, "", "host Docker socket /var/run/docker.sock is not accessible"
+		}
 	}
 	return true, info.Containers.PreferredRuntime, ""
 }
@@ -361,21 +370,42 @@ func InstallCadvisor(ctx context.Context, sysInfo *detector.SystemInfo, opts Ins
 // RenderDockerProxyUnit renders the systemd unit for the restricted read-only Docker API proxy.
 func RenderDockerProxyUnit(runtimeBin string, info *detector.SystemInfo, paths Paths) string {
 	sock := "/var/run/docker.sock"
-	if info != nil && info.Containers.DockerSocketPath != "" {
-		sock = info.Containers.DockerSocketPath
+	userFlag := "65532:65532"
+	var groupAddArgs []string
+	if info != nil {
+		ds := info.Containers.DockerSocket
+		if ds.Path != "" {
+			sock = ds.Path
+		} else if info.Containers.DockerSocketPath != "" {
+			sock = info.Containers.DockerSocketPath
+		}
+		switch ds.AccessMethod {
+		case "group-gid":
+			if ds.OwnerKnown {
+				groupAddArgs = []string{"--group-add", fmt.Sprintf("%d", ds.OwnerGID)}
+			}
+		case "owner-uid":
+			if ds.OwnerKnown {
+				userFlag = fmt.Sprintf("%d:%d", ds.OwnerUID, ds.OwnerGID)
+			}
+		}
 	}
 	proxyBin := filepath.Join(paths.BinDir(), "docker-proxy")
-	execCmd := strings.Join([]string{
+	args := []string{
 		runtimeBin, "run", "--rm",
 		"--name", DockerProxyServiceName,
 		"--network", CadvisorInternalNetwork,
+		"--user", userFlag,
+	}
+	args = append(args, groupAddArgs...)
+	args = append(args,
 		"--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges:true",
 		"--read-only",
 		"--cpus", "0.1",
 		"--memory", "64m",
-		"--volume", sock + ":/var/run/docker.sock:ro",
-		"--volume", proxyBin + ":/usr/local/bin/docker-proxy:ro",
+		"--volume", sock+":/var/run/docker.sock:ro",
+		"--volume", proxyBin+":/usr/local/bin/docker-proxy:ro",
 		"--health-cmd", "/usr/local/bin/docker-proxy --healthcheck",
 		"--health-interval", "5s",
 		"--health-timeout", "3s",
@@ -383,7 +413,8 @@ func RenderDockerProxyUnit(runtimeBin string, info *detector.SystemInfo, paths P
 		"--health-start-period", "2s",
 		DockerProxyImageRef,
 		"/usr/local/bin/docker-proxy", "--listen=:2375", "--socket=/var/run/docker.sock",
-	}, " ")
+	)
+	execCmd := strings.Join(args, " ")
 
 	return fmt.Sprintf(`%s
 [Unit]

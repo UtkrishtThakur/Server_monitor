@@ -33,11 +33,41 @@ type SystemInfo struct {
 	InitSystem        string
 	CgroupsVersion    string
 	Containers        ContainerRuntimeInfo
+	Security          SecurityPolicyInfo
 	ProcFS            ProcFSInfo
 	HostPaths         HostPathAvailability
 	Filesystems       []FilesystemInfo
 	FilesystemsKnown  bool
 	DetectionWarnings []string
+}
+
+// SecurityPolicyInfo captures detected host mandatory access control (MAC) policies.
+type SecurityPolicyInfo struct {
+	SELinux  SELinuxInfo
+	AppArmor AppArmorInfo
+	Warnings []string
+	Summary  string
+}
+
+// SELinuxInfo describes SELinux availability, mode, and Docker integration details.
+type SELinuxInfo struct {
+	Available       bool
+	Enabled         bool
+	Mode            string // "enforcing", "permissive", "disabled", or "unknown"
+	DockerSELinux   bool
+	Source          string
+	RestrictionNote string
+}
+
+// AppArmorInfo describes AppArmor availability, loaded profiles, and Docker integration details.
+type AppArmorInfo struct {
+	Available       bool
+	Enabled         bool
+	ProfilesLoaded  int
+	ProfilesKnown   bool
+	DockerAppArmor  bool
+	Source          string
+	RestrictionNote string
 }
 
 // ContainerRuntimeInfo describes installed and accessible container runtimes.
@@ -47,6 +77,7 @@ type ContainerRuntimeInfo struct {
 	DockerVersion       string
 	DockerSocketPath    string
 	DockerStorageDir    string
+	DockerSocket        DockerSocketInfo
 	PodmanInstalled     bool
 	PodmanDaemonRunning bool
 	PodmanVersion       string
@@ -54,6 +85,28 @@ type ContainerRuntimeInfo struct {
 	PodmanStorageDir    string
 	PreferredRuntime    string
 	Summary             string
+}
+
+// DockerSocketInfo captures adaptive discovery of the host Docker socket and permissions.
+type DockerSocketInfo struct {
+	ContextName        string
+	Endpoint           string
+	Path               string
+	Exists             bool
+	IsUnixSocket       bool
+	OwnerUID           int
+	OwnerGID           int
+	OwnerKnown         bool
+	Mode               os.FileMode
+	ModeString         string
+	Rootless           bool
+	UsernsRemap        bool
+	UsernsRemapDetail  string
+	AccessMethod       string
+	PlannedContainerID string
+	Accessible         bool
+	Verified           bool
+	Reason             string
 }
 
 // HasRunningRuntime reports whether at least one container runtime is operational.
@@ -107,6 +160,11 @@ type probeConfig struct {
 	varRunPath       string
 	devDiskPath      string
 	devKmsgPath      string
+	selinuxDir       string
+	selinuxEnforce   string
+	apparmorDir      string
+	apparmorProfiles string
+	apparmorEnabled  string
 	hostnameFunc     func() (string, error)
 	statfsFunc       func(string) (uint64, uint64, error)
 	lookPathFunc     func(string) (string, error)
@@ -139,6 +197,11 @@ func defaultProbeConfig() probeConfig {
 		varRunPath:       "/var/run",
 		devDiskPath:      "/dev/disk",
 		devKmsgPath:      "/dev/kmsg",
+		selinuxDir:       "/sys/fs/selinux",
+		selinuxEnforce:   "/sys/fs/selinux/enforce",
+		apparmorDir:      "/sys/kernel/security/apparmor",
+		apparmorProfiles: "/sys/kernel/security/apparmor/profiles",
+		apparmorEnabled:  "/sys/module/apparmor/parameters/enabled",
 		hostnameFunc:     os.Hostname,
 		statfsFunc:       statfsCapacity,
 		lookPathFunc:     exec.LookPath,
@@ -183,6 +246,8 @@ func detectWithConfig(cfg probeConfig) (*SystemInfo, error) {
 	info.InitSystem = detectInitSystem(cfg)
 	info.CgroupsVersion = detectCgroupsVersion(cfg)
 	info.Containers = detectContainerRuntimes(cfg, info)
+	info.Security = detectSecurityPolicies(cfg, info)
+	info.DetectionWarnings = append(info.DetectionWarnings, info.Security.Warnings...)
 	info.HostPaths = detectHostPaths(cfg)
 	info.ProcFS = detectProcFS(cfg)
 	detectFilesystems(cfg, info)
@@ -502,6 +567,10 @@ func detectContainerRuntimes(cfg probeConfig, info *SystemInfo) ContainerRuntime
 		} else {
 			info.DetectionWarnings = append(info.DetectionWarnings, "docker binary found, but daemon is not reachable or requires elevated permissions")
 		}
+		rt.DockerSocket = detectDockerSocket(cfg, rt.DockerDaemonRunning)
+		if rt.DockerSocket.Exists && rt.DockerSocket.IsUnixSocket {
+			rt.DockerSocketPath = rt.DockerSocket.Path
+		}
 	}
 
 	if _, err := cfg.lookPathFunc("podman"); err == nil {
@@ -545,6 +614,133 @@ func detectContainerRuntimes(cfg probeConfig, info *SystemInfo) ContainerRuntime
 		rt.Summary = strings.Join(parts, ", ")
 	}
 	return rt
+}
+
+func detectDockerSocket(cfg probeConfig, daemonRunning bool) DockerSocketInfo {
+	ds := DockerSocketInfo{
+		ContextName:  "default",
+		AccessMethod: "unavailable",
+		ModeString:   "unknown",
+	}
+
+	if out, err := cfg.runCmdFunc("docker", "context", "inspect", "--format", "{{.Name}}|{{.Endpoints.docker.Host}}"); err == nil && out != "" {
+		if name, ep, ok := strings.Cut(out, "|"); ok {
+			if strings.TrimSpace(name) != "" {
+				ds.ContextName = strings.TrimSpace(name)
+			}
+			ds.Endpoint = strings.TrimSpace(ep)
+		}
+	}
+	if ds.Endpoint == "" {
+		if envHost := os.Getenv("DOCKER_HOST"); envHost != "" {
+			ds.Endpoint = envHost
+		} else if cfg.dockerSocketPath != "" {
+			ds.Endpoint = "unix://" + cfg.dockerSocketPath
+		}
+	}
+
+	if secOpts, err := cfg.runCmdFunc("docker", "info", "--format", "{{.SecurityOptions}}"); err == nil {
+		lower := strings.ToLower(secOpts)
+		if strings.Contains(lower, "rootless") {
+			ds.Rootless = true
+		}
+		if strings.Contains(lower, "userns") {
+			ds.UsernsRemap = true
+			ds.UsernsRemapDetail = "Docker userns-remap enabled; host socket GID/UID mapping may restrict non-root container access"
+		}
+	}
+
+	if !strings.HasPrefix(ds.Endpoint, "unix://") {
+		if ds.Endpoint == "" {
+			ds.Reason = "unknown Docker endpoint"
+		} else {
+			ds.Reason = fmt.Sprintf("non-unix Docker endpoint %q cannot be mounted as a Unix socket", ds.Endpoint)
+		}
+		return ds
+	}
+
+	ds.Path = strings.TrimPrefix(ds.Endpoint, "unix://")
+	if ds.Path == "" {
+		ds.Reason = "empty Unix socket path in Docker endpoint"
+		return ds
+	}
+
+	st, err := cfg.statFunc(ds.Path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			ds.Reason = fmt.Sprintf("Docker socket %s does not exist", ds.Path)
+		} else {
+			ds.Reason = fmt.Sprintf("cannot stat Docker socket %s: %v", ds.Path, err)
+		}
+		return ds
+	}
+
+	ds.Exists = true
+	ds.IsUnixSocket = st.Mode()&os.ModeSocket != 0
+	if !ds.IsUnixSocket {
+		ds.Reason = fmt.Sprintf("%s exists but is not a Unix socket", ds.Path)
+		return ds
+	}
+
+	perm := st.Mode().Perm()
+	ds.Mode = perm
+	ds.ModeString = fmt.Sprintf("%04o", perm)
+	if sysStat, ok := st.Sys().(*syscall.Stat_t); ok {
+		ds.OwnerUID = int(sysStat.Uid)
+		ds.OwnerGID = int(sysStat.Gid)
+		ds.OwnerKnown = true
+	}
+
+	if ds.OwnerKnown && ds.OwnerUID != 0 {
+		ds.Rootless = true
+	}
+	if strings.Contains(ds.Path, "/run/user/") {
+		ds.Rootless = true
+	}
+
+	evaluateDockerSocketAccess(&ds, daemonRunning)
+	return ds
+}
+
+func evaluateDockerSocketAccess(ds *DockerSocketInfo, daemonRunning bool) {
+	switch {
+	case ds.Mode&0o006 == 0o006:
+		ds.AccessMethod = "world"
+		ds.PlannedContainerID = "65532:65532"
+		ds.Accessible = true
+	case ds.Mode&0o060 == 0o060:
+		if ds.UsernsRemap {
+			ds.AccessMethod = "unavailable"
+			ds.Accessible = false
+			ds.Reason = ds.UsernsRemapDetail
+		} else if !ds.OwnerKnown {
+			ds.AccessMethod = "unavailable"
+			ds.Accessible = false
+			ds.Reason = "socket group GID unknown"
+		} else {
+			ds.AccessMethod = "group-gid"
+			ds.PlannedContainerID = fmt.Sprintf("65532:65532 --group-add %d", ds.OwnerGID)
+			ds.Accessible = true
+		}
+	case ds.Mode&0o600 == 0o600:
+		if ds.Rootless && ds.OwnerKnown && ds.OwnerUID != 0 {
+			ds.AccessMethod = "owner-uid"
+			ds.PlannedContainerID = fmt.Sprintf("%d:%d", ds.OwnerUID, ds.OwnerGID)
+			ds.Accessible = true
+		} else {
+			ds.AccessMethod = "unavailable"
+			ds.Accessible = false
+			ds.Reason = fmt.Sprintf("socket %s has owner-only permissions (%s, uid=%d); non-root proxy cannot access it without modifying host permissions", ds.Path, ds.ModeString, ds.OwnerUID)
+		}
+	default:
+		ds.AccessMethod = "unavailable"
+		ds.Accessible = false
+		ds.Reason = fmt.Sprintf("socket %s permissions (%s) do not allow read/write access", ds.Path, ds.ModeString)
+	}
+
+	if ds.Accessible && daemonRunning {
+		ds.Verified = true
+	}
 }
 
 func detectHostPaths(cfg probeConfig) HostPathAvailability {
@@ -685,4 +881,174 @@ func runShortCommand(name string, args ...string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+func detectSecurityPolicies(cfg probeConfig, info *SystemInfo) SecurityPolicyInfo {
+	sec := SecurityPolicyInfo{
+		SELinux:  SELinuxInfo{Mode: "disabled"},
+		AppArmor: AppArmorInfo{},
+	}
+
+	// Read Docker security options if Docker daemon is running.
+	var dockerSecOpts []string
+	if info.Containers.DockerDaemonRunning && cfg.lookPathFunc != nil && cfg.runCmdFunc != nil {
+		if _, err := cfg.lookPathFunc("docker"); err == nil {
+			if out, cmdErr := cfg.runCmdFunc("docker", "info", "--format", "{{json .SecurityOptions}}"); cmdErr == nil && out != "" {
+				lower := strings.ToLower(out)
+				if strings.Contains(lower, "selinux") {
+					sec.SELinux.DockerSELinux = true
+				}
+				if strings.Contains(lower, "apparmor") {
+					sec.AppArmor.DockerAppArmor = true
+				}
+				dockerSecOpts = append(dockerSecOpts, out)
+			}
+		}
+	}
+
+	// SELinux detection (kernel interface first, getenforce fallback).
+	if cfg.selinuxDir != "" && cfg.statFunc != nil {
+		if fi, err := cfg.statFunc(cfg.selinuxDir); err == nil && fi.IsDir() {
+			sec.SELinux.Available = true
+			sec.SELinux.Source = cfg.selinuxDir
+		}
+	}
+	if cfg.selinuxEnforce != "" {
+		if data, err := os.ReadFile(cfg.selinuxEnforce); err == nil {
+			sec.SELinux.Available = true
+			sec.SELinux.Source = cfg.selinuxEnforce
+			val := strings.TrimSpace(string(data))
+			switch val {
+			case "1":
+				sec.SELinux.Enabled = true
+				sec.SELinux.Mode = "enforcing"
+			case "0":
+				sec.SELinux.Enabled = true
+				sec.SELinux.Mode = "permissive"
+			default:
+				sec.SELinux.Mode = "unknown"
+			}
+		}
+	}
+	if (!sec.SELinux.Enabled || sec.SELinux.Mode == "unknown") && cfg.lookPathFunc != nil && cfg.runCmdFunc != nil {
+		if _, err := cfg.lookPathFunc("getenforce"); err == nil {
+			if out, cmdErr := cfg.runCmdFunc("getenforce"); cmdErr == nil && out != "" {
+				sec.SELinux.Available = true
+				if sec.SELinux.Source == "" {
+					sec.SELinux.Source = "getenforce"
+				}
+				switch strings.ToLower(strings.TrimSpace(out)) {
+				case "enforcing":
+					sec.SELinux.Enabled = true
+					sec.SELinux.Mode = "enforcing"
+				case "permissive":
+					sec.SELinux.Enabled = true
+					sec.SELinux.Mode = "permissive"
+				case "disabled":
+					sec.SELinux.Enabled = false
+					sec.SELinux.Mode = "disabled"
+				default:
+					sec.SELinux.Mode = "unknown"
+				}
+			}
+		}
+	}
+	if sec.SELinux.Enabled && sec.SELinux.Mode == "enforcing" {
+		if sec.SELinux.DockerSELinux {
+			sec.SELinux.RestrictionNote = "SELinux is enforcing with Docker SELinux labeling enabled; bind mounts (e.g. Docker socket) may be denied unless host policy permits container access (installer will NOT disable SELinux or add label=disable)"
+		} else {
+			sec.SELinux.RestrictionNote = "SELinux is enforcing; host file/socket labeling may restrict container monitoring access (installer will NOT disable SELinux or weaken labels)"
+		}
+		sec.Warnings = append(sec.Warnings, sec.SELinux.RestrictionNote)
+	} else if sec.SELinux.Enabled && sec.SELinux.Mode == "permissive" {
+		sec.SELinux.RestrictionNote = "SELinux is permissive (violations are logged but not blocked)"
+	}
+
+	// AppArmor detection (kernel interface first, aa-status fallback).
+	if cfg.apparmorDir != "" && cfg.statFunc != nil {
+		if fi, err := cfg.statFunc(cfg.apparmorDir); err == nil && fi.IsDir() {
+			sec.AppArmor.Available = true
+			sec.AppArmor.Enabled = true
+			sec.AppArmor.Source = cfg.apparmorDir
+		}
+	}
+	if cfg.apparmorEnabled != "" {
+		if data, err := os.ReadFile(cfg.apparmorEnabled); err == nil {
+			val := strings.ToUpper(strings.TrimSpace(string(data)))
+			if val == "Y" || val == "1" {
+				sec.AppArmor.Available = true
+				sec.AppArmor.Enabled = true
+				if sec.AppArmor.Source == "" {
+					sec.AppArmor.Source = cfg.apparmorEnabled
+				}
+			} else if val == "N" || val == "0" {
+				sec.AppArmor.Available = true
+				sec.AppArmor.Enabled = false
+				if sec.AppArmor.Source == "" {
+					sec.AppArmor.Source = cfg.apparmorEnabled
+				}
+			}
+		}
+	}
+	if cfg.apparmorProfiles != "" {
+		if data, err := os.ReadFile(cfg.apparmorProfiles); err == nil {
+			sec.AppArmor.Available = true
+			sec.AppArmor.Enabled = true
+			sec.AppArmor.Source = cfg.apparmorProfiles
+			count := 0
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.TrimSpace(line) != "" {
+					count++
+				}
+			}
+			sec.AppArmor.ProfilesLoaded = count
+			sec.AppArmor.ProfilesKnown = true
+		}
+	}
+	if sec.AppArmor.Enabled && !sec.AppArmor.ProfilesKnown && cfg.lookPathFunc != nil && cfg.runCmdFunc != nil {
+		if _, err := cfg.lookPathFunc("aa-status"); err == nil {
+			if out, cmdErr := cfg.runCmdFunc("aa-status", "--count"); cmdErr == nil {
+				if n, parseErr := strconv.Atoi(strings.TrimSpace(out)); parseErr == nil {
+					sec.AppArmor.ProfilesLoaded = n
+					sec.AppArmor.ProfilesKnown = true
+					if sec.AppArmor.Source == "" {
+						sec.AppArmor.Source = "aa-status"
+					}
+				}
+			}
+		}
+	}
+	if sec.AppArmor.Enabled && sec.AppArmor.ProfilesLoaded > 0 {
+		if sec.AppArmor.DockerAppArmor {
+			sec.AppArmor.RestrictionNote = fmt.Sprintf("AppArmor is enabled (%d profiles loaded) with Docker AppArmor confinement active; installer will NOT disable AppArmor or modify profiles", sec.AppArmor.ProfilesLoaded)
+		} else {
+			sec.AppArmor.RestrictionNote = fmt.Sprintf("AppArmor is enabled (%d profiles loaded); verify container/service compatibility if denials occur", sec.AppArmor.ProfilesLoaded)
+		}
+	}
+
+	if sec.SELinux.Enabled && sec.AppArmor.Enabled {
+		sec.Warnings = append(sec.Warnings, "both SELinux and AppArmor appear active; verify host MAC policy compatibility")
+	}
+	_ = dockerSecOpts
+
+	parts := []string{
+		fmt.Sprintf("SELinux=%s", sec.SELinux.Mode),
+	}
+	if sec.SELinux.DockerSELinux {
+		parts[0] += "(docker)"
+	}
+	aaPart := "AppArmor=disabled"
+	if sec.AppArmor.Enabled {
+		if sec.AppArmor.ProfilesKnown {
+			aaPart = fmt.Sprintf("AppArmor=enabled(%d profiles)", sec.AppArmor.ProfilesLoaded)
+		} else {
+			aaPart = "AppArmor=enabled"
+		}
+		if sec.AppArmor.DockerAppArmor {
+			aaPart += "(docker)"
+		}
+	}
+	parts = append(parts, aaPart)
+	sec.Summary = strings.Join(parts, ", ")
+	return sec
 }

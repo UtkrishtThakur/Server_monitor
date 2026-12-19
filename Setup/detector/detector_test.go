@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -232,5 +233,399 @@ func TestDetectPodmanAndProcHidePID(t *testing.T) {
 	}
 	if !info.ProcFS.Mounted || info.ProcFS.HidePID != "2" || !info.ProcFS.UnprivilegedLimited {
 		t.Errorf("unexpected ProcFS info: %+v", info.ProcFS)
+	}
+}
+
+type fakeFileInfo struct {
+	os.FileInfo
+	mode os.FileMode
+	uid  uint32
+	gid  uint32
+}
+
+func (f fakeFileInfo) Mode() os.FileMode { return f.mode }
+func (f fakeFileInfo) Sys() any {
+	return &syscall.Stat_t{Uid: f.uid, Gid: f.gid}
+}
+
+func TestDetectDockerSocketScenarios(t *testing.T) {
+	cases := []struct {
+		name           string
+		contextOut     string
+		secOpts        string
+		daemonRunning  bool
+		statInfo       os.FileInfo
+		statErr        error
+		wantAccessible bool
+		wantVerified   bool
+		wantMethod     string
+		wantPlannedID  string
+		wantRootless   bool
+		wantUserns     bool
+	}{
+		{
+			name:           "default rootful 0660 gid 999",
+			contextOut:     "default|unix:///var/run/docker.sock",
+			daemonRunning:  true,
+			statInfo:       fakeFileInfo{mode: os.ModeSocket | 0o660, uid: 0, gid: 999},
+			wantAccessible: true,
+			wantVerified:   true,
+			wantMethod:     "group-gid",
+			wantPlannedID:  "65532:65532 --group-add 999",
+		},
+		{
+			name:           "custom socket path different gid 1001",
+			contextOut:     "custom|unix:///run/custom/docker.sock",
+			daemonRunning:  true,
+			statInfo:       fakeFileInfo{mode: os.ModeSocket | 0o660, uid: 0, gid: 1001},
+			wantAccessible: true,
+			wantVerified:   true,
+			wantMethod:     "group-gid",
+			wantPlannedID:  "65532:65532 --group-add 1001",
+		},
+		{
+			name:           "owner-only rootful 0600 blocked",
+			contextOut:     "default|unix:///var/run/docker.sock",
+			daemonRunning:  true,
+			statInfo:       fakeFileInfo{mode: os.ModeSocket | 0o600, uid: 0, gid: 0},
+			wantAccessible: false,
+			wantVerified:   false,
+			wantMethod:     "unavailable",
+		},
+		{
+			name:           "rootless docker socket 0600 uid 1000",
+			contextOut:     "rootless|unix:///run/user/1000/docker.sock",
+			secOpts:        "[name=rootless]",
+			daemonRunning:  true,
+			statInfo:       fakeFileInfo{mode: os.ModeSocket | 0o600, uid: 1000, gid: 1000},
+			wantAccessible: true,
+			wantVerified:   true,
+			wantMethod:     "owner-uid",
+			wantPlannedID:  "1000:1000",
+			wantRootless:   true,
+		},
+		{
+			name:           "missing socket",
+			contextOut:     "default|unix:///var/run/missing.sock",
+			daemonRunning:  false,
+			statErr:        os.ErrNotExist,
+			wantAccessible: false,
+			wantVerified:   false,
+			wantMethod:     "unavailable",
+		},
+		{
+			name:           "invalid socket regular file",
+			contextOut:     "default|unix:///var/run/not-a-socket",
+			daemonRunning:  false,
+			statInfo:       fakeFileInfo{mode: 0o660, uid: 0, gid: 0},
+			wantAccessible: false,
+			wantVerified:   false,
+			wantMethod:     "unavailable",
+		},
+		{
+			name:           "inaccessible socket 0000",
+			contextOut:     "default|unix:///var/run/docker.sock",
+			daemonRunning:  false,
+			statInfo:       fakeFileInfo{mode: os.ModeSocket | 0o000, uid: 0, gid: 0},
+			wantAccessible: false,
+			wantVerified:   false,
+			wantMethod:     "unavailable",
+		},
+		{
+			name:           "non-unix tcp endpoint",
+			contextOut:     "remote|tcp://10.0.0.5:2375",
+			daemonRunning:  true,
+			wantAccessible: false,
+			wantVerified:   false,
+			wantMethod:     "unavailable",
+		},
+		{
+			name:           "userns-remap blocks group-gid",
+			contextOut:     "default|unix:///var/run/docker.sock",
+			secOpts:        "[name=userns]",
+			daemonRunning:  true,
+			statInfo:       fakeFileInfo{mode: os.ModeSocket | 0o660, uid: 0, gid: 999},
+			wantAccessible: false,
+			wantVerified:   false,
+			wantMethod:     "unavailable",
+			wantUserns:     true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := probeConfig{
+				runCmdFunc: func(name string, args ...string) (string, error) {
+					if name == "docker" && len(args) > 0 && args[0] == "context" {
+						return tc.contextOut, nil
+					}
+					if name == "docker" && len(args) > 0 && args[0] == "info" {
+						return tc.secOpts, nil
+					}
+					return "", errors.New("not mocked")
+				},
+				statFunc: func(string) (os.FileInfo, error) {
+					if tc.statErr != nil {
+						return nil, tc.statErr
+					}
+					return tc.statInfo, nil
+				},
+			}
+			ds := detectDockerSocket(cfg, tc.daemonRunning)
+			if ds.Accessible != tc.wantAccessible {
+				t.Errorf("Accessible = %v, want %v (reason=%q)", ds.Accessible, tc.wantAccessible, ds.Reason)
+			}
+			if ds.Verified != tc.wantVerified {
+				t.Errorf("Verified = %v, want %v", ds.Verified, tc.wantVerified)
+			}
+			if ds.AccessMethod != tc.wantMethod {
+				t.Errorf("AccessMethod = %q, want %q", ds.AccessMethod, tc.wantMethod)
+			}
+			if tc.wantPlannedID != "" && ds.PlannedContainerID != tc.wantPlannedID {
+				t.Errorf("PlannedContainerID = %q, want %q", ds.PlannedContainerID, tc.wantPlannedID)
+			}
+			if ds.Rootless != tc.wantRootless {
+				t.Errorf("Rootless = %v, want %v", ds.Rootless, tc.wantRootless)
+			}
+			if ds.UsernsRemap != tc.wantUserns {
+				t.Errorf("UsernsRemap = %v, want %v", ds.UsernsRemap, tc.wantUserns)
+			}
+		})
+	}
+}
+
+func TestDetectSecurityPolicies(t *testing.T) {
+	tmp := t.TempDir()
+
+	write := func(name, content string) string {
+		p := filepath.Join(tmp, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+		return p
+	}
+	mkdir := func(name string) string {
+		p := filepath.Join(tmp, name)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		return p
+	}
+
+	cases := []struct {
+		name               string
+		setup              func() (probeConfig, *SystemInfo)
+		wantSELinuxEnabled bool
+		wantSELinuxMode    string
+		wantAAEnabled      bool
+		wantAAProfiles     int
+		wantAAKnown        bool
+		wantDockerSE       bool
+		wantDockerAA       bool
+		wantWarningsMin    int
+	}{
+		{
+			name: "selinux_disabled",
+			setup: func() (probeConfig, *SystemInfo) {
+				cfg := probeConfig{
+					selinuxDir:     filepath.Join(tmp, "none-se"),
+					selinuxEnforce: filepath.Join(tmp, "none-se-enf"),
+					lookPathFunc:   func(string) (string, error) { return "", errors.New("missing") },
+					statFunc:       os.Stat,
+				}
+				return cfg, &SystemInfo{}
+			},
+			wantSELinuxEnabled: false,
+			wantSELinuxMode:    "disabled",
+		},
+		{
+			name: "selinux_permissive",
+			setup: func() (probeConfig, *SystemInfo) {
+				dir := mkdir("se-perm")
+				enf := write("se-perm/enforce", "0\n")
+				cfg := probeConfig{
+					selinuxDir:     dir,
+					selinuxEnforce: enf,
+					statFunc:       os.Stat,
+				}
+				return cfg, &SystemInfo{}
+			},
+			wantSELinuxEnabled: true,
+			wantSELinuxMode:    "permissive",
+		},
+		{
+			name: "selinux_enforcing_with_docker",
+			setup: func() (probeConfig, *SystemInfo) {
+				dir := mkdir("se-enf")
+				enf := write("se-enf/enforce", "1\n")
+				cfg := probeConfig{
+					selinuxDir:     dir,
+					selinuxEnforce: enf,
+					statFunc:       os.Stat,
+					lookPathFunc:   func(name string) (string, error) { return "/usr/bin/" + name, nil },
+					runCmdFunc: func(name string, args ...string) (string, error) {
+						if name == "docker" {
+							return `["name=selinux","name=seccomp,profile=builtin"]`, nil
+						}
+						return "", errors.New("unexpected")
+					},
+				}
+				return cfg, &SystemInfo{Containers: ContainerRuntimeInfo{DockerDaemonRunning: true}}
+			},
+			wantSELinuxEnabled: true,
+			wantSELinuxMode:    "enforcing",
+			wantDockerSE:       true,
+			wantWarningsMin:    1,
+		},
+		{
+			name: "apparmor_disabled",
+			setup: func() (probeConfig, *SystemInfo) {
+				en := write("aa-dis/enabled", "N\n")
+				cfg := probeConfig{
+					apparmorDir:     filepath.Join(tmp, "aa-dis-missing"),
+					apparmorEnabled: en,
+					statFunc:        os.Stat,
+				}
+				return cfg, &SystemInfo{}
+			},
+			wantSELinuxMode: "disabled",
+			wantAAEnabled:   false,
+		},
+		{
+			name: "apparmor_enabled_with_profiles",
+			setup: func() (probeConfig, *SystemInfo) {
+				dir := mkdir("aa-on")
+				prof := write("aa-on/profiles", "docker-default (enforce)\n/usr/sbin/rsyslogd (enforce)\n")
+				cfg := probeConfig{
+					apparmorDir:      dir,
+					apparmorProfiles: prof,
+					statFunc:         os.Stat,
+					lookPathFunc:     func(name string) (string, error) { return "/usr/bin/" + name, nil },
+					runCmdFunc: func(name string, args ...string) (string, error) {
+						if name == "docker" {
+							return `["name=apparmor","name=seccomp,profile=builtin"]`, nil
+						}
+						return "", errors.New("unexpected")
+					},
+				}
+				return cfg, &SystemInfo{Containers: ContainerRuntimeInfo{DockerDaemonRunning: true}}
+			},
+			wantSELinuxMode: "disabled",
+			wantAAEnabled:   true,
+			wantAAProfiles:  2,
+			wantAAKnown:     true,
+			wantDockerAA:    true,
+		},
+		{
+			name: "missing_security_interfaces",
+			setup: func() (probeConfig, *SystemInfo) {
+				return probeConfig{
+					selinuxDir:       filepath.Join(tmp, "missing-1"),
+					selinuxEnforce:   filepath.Join(tmp, "missing-2"),
+					apparmorDir:      filepath.Join(tmp, "missing-3"),
+					apparmorEnabled:  filepath.Join(tmp, "missing-4"),
+					apparmorProfiles: filepath.Join(tmp, "missing-5"),
+					statFunc:         os.Stat,
+				}, &SystemInfo{}
+			},
+			wantSELinuxMode: "disabled",
+			wantAAEnabled:   false,
+		},
+		{
+			name: "unavailable_commands_fallback",
+			setup: func() (probeConfig, *SystemInfo) {
+				return probeConfig{
+					statFunc:     os.Stat,
+					lookPathFunc: func(string) (string, error) { return "", errors.New("not found") },
+				}, &SystemInfo{Containers: ContainerRuntimeInfo{DockerDaemonRunning: true}}
+			},
+			wantSELinuxMode: "disabled",
+			wantAAEnabled:   false,
+		},
+		{
+			name: "getenforce_and_aa_status_fallback",
+			setup: func() (probeConfig, *SystemInfo) {
+				dir := mkdir("aa-cmd")
+				return probeConfig{
+					apparmorDir: dir,
+					statFunc:    os.Stat,
+					lookPathFunc: func(name string) (string, error) {
+						return "/usr/sbin/" + name, nil
+					},
+					runCmdFunc: func(name string, args ...string) (string, error) {
+						switch name {
+						case "getenforce":
+							return "Enforcing", nil
+						case "aa-status":
+							return "14", nil
+						default:
+							return "", errors.New("no")
+						}
+					},
+				}, &SystemInfo{}
+			},
+			wantSELinuxEnabled: true,
+			wantSELinuxMode:    "enforcing",
+			wantAAEnabled:      true,
+			wantAAProfiles:     14,
+			wantAAKnown:        true,
+			wantWarningsMin:    2,
+		},
+		{
+			name: "combined_selinux_and_apparmor_conflict_warning",
+			setup: func() (probeConfig, *SystemInfo) {
+				seDir := mkdir("both-se")
+				seEnf := write("both-se/enforce", "1\n")
+				aaDir := mkdir("both-aa")
+				aaProf := write("both-aa/profiles", "docker-default (enforce)\n")
+				return probeConfig{
+					selinuxDir:       seDir,
+					selinuxEnforce:   seEnf,
+					apparmorDir:      aaDir,
+					apparmorProfiles: aaProf,
+					statFunc:         os.Stat,
+				}, &SystemInfo{}
+			},
+			wantSELinuxEnabled: true,
+			wantSELinuxMode:    "enforcing",
+			wantAAEnabled:      true,
+			wantAAProfiles:     1,
+			wantAAKnown:        true,
+			wantWarningsMin:    2,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, info := tc.setup()
+			sec := detectSecurityPolicies(cfg, info)
+			if sec.SELinux.Enabled != tc.wantSELinuxEnabled {
+				t.Errorf("SELinux.Enabled = %v, want %v", sec.SELinux.Enabled, tc.wantSELinuxEnabled)
+			}
+			if sec.SELinux.Mode != tc.wantSELinuxMode {
+				t.Errorf("SELinux.Mode = %q, want %q", sec.SELinux.Mode, tc.wantSELinuxMode)
+			}
+			if sec.SELinux.DockerSELinux != tc.wantDockerSE {
+				t.Errorf("SELinux.DockerSELinux = %v, want %v", sec.SELinux.DockerSELinux, tc.wantDockerSE)
+			}
+			if sec.AppArmor.Enabled != tc.wantAAEnabled {
+				t.Errorf("AppArmor.Enabled = %v, want %v", sec.AppArmor.Enabled, tc.wantAAEnabled)
+			}
+			if sec.AppArmor.ProfilesKnown != tc.wantAAKnown {
+				t.Errorf("AppArmor.ProfilesKnown = %v, want %v", sec.AppArmor.ProfilesKnown, tc.wantAAKnown)
+			}
+			if tc.wantAAKnown && sec.AppArmor.ProfilesLoaded != tc.wantAAProfiles {
+				t.Errorf("AppArmor.ProfilesLoaded = %d, want %d", sec.AppArmor.ProfilesLoaded, tc.wantAAProfiles)
+			}
+			if sec.AppArmor.DockerAppArmor != tc.wantDockerAA {
+				t.Errorf("AppArmor.DockerAppArmor = %v, want %v", sec.AppArmor.DockerAppArmor, tc.wantDockerAA)
+			}
+			if len(sec.Warnings) < tc.wantWarningsMin {
+				t.Errorf("len(Warnings) = %d, want >= %d (%v)", len(sec.Warnings), tc.wantWarningsMin, sec.Warnings)
+			}
+		})
 	}
 }

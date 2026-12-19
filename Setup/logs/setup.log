@@ -1390,3 +1390,112 @@
 [2026-12-08 11:17:43] [DRY-RUN] [systemd] Would start monitoring services: server-monitoring-node-exporter.service, server-monitoring-docker-proxy.service, server-monitoring-cadvisor.service, server-monitoring-process-exporter.service, server-monitoring-prometheus.service
 [2026-12-08 11:17:43] [INFO] [dry-run] No host modifications performed
 [2026-12-08 11:17:43] [INFO] [setup] Setup exiting
+[2026-12-08 12:27:20] [INFO] [setup] Server Monitoring Setup v0.2.0 started (log file: logs/setup.log)
+[2026-12-08 12:27:20] [INFO] [setup] Execution mode: DETECT ONLY
+[2026-12-08 12:27:20] [INFO] [detector] Detecting Linux environment
+[2026-12-08 12:27:20] [INFO] [detector] Host detection completed
+[2026-12-08 12:27:20] [INFO] [detector] Hostname: sandbox
+[2026-12-08 12:27:20] [INFO] [detector] Operating system: linux
+[2026-12-08 12:27:20] [INFO] [detector] Distribution: Arch Linux (id=arch, version=rolling)
+[2026-12-08 12:27:20] [INFO] [detector] Architecture: amd64 (raw=x86_64)
+[2026-12-08 12:27:20] [INFO] [detector] Kernel: 6.18.45-1-lts
+[2026-12-08 12:27:20] [INFO] [detector] CPU cores: 16
+[2026-12-08 12:27:20] [INFO] [detector] Total RAM: 14.90 GiB
+[2026-12-08 12:27:20] [INFO] [detector] Init system: exe
+[2026-12-08 12:27:20] [INFO] [detector] cgroups version: v2
+[2026-12-08 12:27:20] [INFO] [detector] Container runtime: Docker (running)
+[2026-12-08 12:27:20] [INFO] [detector] ProcFS visibility: unprivileged process-exporter can enumerate processes; kernel restricts /proc/<pid>/io and fd metrics for processes owned by other users
+[2026-12-08 12:27:20] [INFO] [detector] Detected 22 relevant filesystem mount(s)
+[2026-12-08 12:27:20] [INFO] [executor] Detect-only mode active; skipping installation execution
+[2026-12-08 12:27:20] [INFO] [setup] No host modifications performed
+[2026-12-08 12:27:20] [INFO] [setup] Setup exiting
+[2026-12-19 11:50:00] [INFO] [setup] Server Monitoring Setup v0.2.0 started (log file: Setup/logs/setup.log)
+[2026-12-19 11:50:00] [INFO] [setup] Execution mode: DETECT ONLY
+[2026-12-19 11:50:00] [INFO] [detector] Detecting Linux environment
+[2026-12-19 11:50:00] [INFO] [detector] Host detection completed
+[2026-12-19 11:50:00] [INFO] [detector] Hostname: sandbox
+[2026-12-19 11:50:00] [INFO] [detector] Operating system: linux
+[2026-12-19 11:50:00] [INFO] [detector] Distribution: Arch Linux (id=arch, version=rolling)
+[2026-12-19 11:50:00] [INFO] [detector] Architecture: amd64 (raw=x86_64)
+[2026-12-19 11:50:00] [INFO] [detector] Kernel: 6.18.67-1-lts
+[2026-12-19 11:50:00] [INFO] [detector] CPU cores: 16
+[2026-12-19 11:50:00] [INFO] [detector] Total RAM: 14.90 GiB
+[2026-12-19 11:50:00] [INFO] [detector] Init system: exe
+[2026-12-19 11:50:00] [INFO] [detector] cgroups version: v2
+[2026-12-19 11:50:00] [INFO] [detector] Container runtime: Docker (running)
+[2026-12-19 11:50:00] [INFO] [detector] Security policies: SELinux=disabled, AppArmor=disabled
+[2026-12-19 11:50:00] [INFO] [detector] ProcFS visibility: unprivileged process-exporter can enumerate processes; kernel restricts /proc/<pid>/io and fd metrics for processes owned by other users
+[2026-12-19 11:50:00] [INFO] [detector] Detected 23 relevant filesystem mount(s)
+[2026-12-19 11:50:00] [INFO] [executor] Detect-only mode active; skipping installation execution
+[2026-12-19 11:50:00] [INFO] [setup] No host modifications performed
+[2026-12-19 11:50:00] [INFO] [setup] Setup exiting
+[2026-12-19 11:50:00] [INFO] [setup] Server Monitoring Setup v0.2.0 started (log file: Setup/logs/setup.log)
+[2026-12-19 11:50:00] [INFO] [setup] Execution mode: DRY RUN
+[2026-12-19 11:50:00] [INFO] [detector] Detecting Linux environment
+[2026-12-19 11:50:00] [INFO] [detector] Host detection completed
+[2026-12-19 11:50:00] [INFO] [detector] Hostname: sandbox
+[2026-12-19 11:50:00] [INFO] [detector] Operating system: linux
+[2026-12-19 11:50:00] [INFO] [detector] Distribution: Arch Linux (id=arch, version=rolling)
+[2026-12-19 11:50:00] [INFO] [detector] Architecture: amd64 (raw=x86_64)
+[2026-12-19 11:50:00] [INFO] [detector] Kernel: 6.18.67-1-lts
+[2026-12-19 11:50:00] [INFO] [detector] CPU cores: 16
+[2026-12-19 11:50:00] [INFO] [detector] Total RAM: 14.90 GiB
+[2026-12-19 11:50:00] [INFO] [detector] Init system: exe
+[2026-12-19 11:50:00] [INFO] [detector] cgroups version: v2
+[2026-12-19 11:50:00] [INFO] [detector] Container runtime: Docker (running)
+[2026-12-19 11:50:00] [INFO] [detector] Security policies: SELinux=disabled, AppArmor=disabled
+[2026-12-19 11:50:00] [INFO] [detector] ProcFS visibility: unprivileged process-exporter can enumerate processes; kernel restricts /proc/<pid>/io and fd metrics for processes owned by other users
+[2026-12-19 11:50:00] [INFO] [detector] Detected 23 relevant filesystem mount(s)
+[2026-12-19 11:50:00] [INFO] [cli] User selected all monitoring options
+[2026-12-19 11:50:00] [INFO] [cli] Displayed cAdvisor security profile selection (default=Restricted)
+[2026-12-19 11:50:00] [INFO] [cli] Selected cAdvisor profile: Restricted (Recommended)
+[2026-12-19 11:50:00] [INFO] [setup] Monitoring selection completed
+[2026-12-19 11:50:00] [INFO] [setup] Approved monitoring capabilities: CPU Monitoring, Memory Monitoring, Disk & Filesystem Monitoring, Network Monitoring, Container Monitoring, Process Monitoring
+[2026-12-19 11:50:00] [INFO] [planner] Installation plan generated (status: blocked=false, components=5)
+[2026-12-19 11:50:00] [WARN] [dry-run] detected init system "exe" is not systemd; normal installation requires systemd
+[2026-12-19 11:50:00] [WARN] [dry-run] current user is non-root; normal installation requires root privileges (sudo)
+[2026-12-19 11:50:00] [WARN] [dry-run] unprivileged process-exporter can enumerate processes; kernel restricts /proc/<pid>/io and fd metrics for processes owned by other users
+[2026-12-19 11:50:00] [WARN] [dry-run] /proc mount not detected in /proc/mounts; verify procfs availability on target host
+[2026-12-19 11:50:00] [INFO] [dry-run] Pre-check port 127.0.0.1:9100 (Node Exporter): available
+[2026-12-19 11:50:00] [INFO] [dry-run] Pre-check port 127.0.0.1:8080 (cAdvisor): available
+[2026-12-19 11:50:00] [INFO] [dry-run] Pre-check port 127.0.0.1:9256 (Process Exporter): available
+[2026-12-19 11:50:00] [INFO] [dry-run] Pre-check port 127.0.0.1:9090 (Prometheus): available
+[2026-12-19 11:50:00] [INFO] [dry-run] Pre-check disk /opt/server-monitoring: 7.45 GiB available
+[2026-12-19 11:50:00] [INFO] [dry-run] Pre-check disk /var/lib/server-monitoring: 19.53 GiB available
+[2026-12-19 11:50:00] [DRY-RUN] [dry-run] Would create directories: /opt/server-monitoring (root:root 0755), /opt/server-monitoring/bin (root:root 0755), /etc/server-monitoring (root:root 0755), /etc/server-monitoring/node_exporter (root:root 0755), /etc/server-monitoring/process_exporter (root:root 0755), /etc/server-monitoring/prometheus (root:root 0755), /var/lib/server-monitoring (root:root 0755), /var/lib/server-monitoring/prometheus (prometheus:prometheus 0750), /var/log/server-monitoring (root:root 0750)
+[2026-12-19 11:50:00] [DRY-RUN] [dry-run] Would create unprivileged service accounts: node-exporter, process-exporter, prometheus
+[2026-12-19 11:50:00] [DRY-RUN] [node_exporter] Would download Node Exporter v1.13.1 (linux/amd64) from https://github.com/prometheus/node_exporter/releases/download/v1.13.1/node_exporter-1.13.1.linux-amd64.tar.gz
+[2026-12-19 11:50:00] [DRY-RUN] [node_exporter] Would verify SHA256 checksum from https://github.com/prometheus/node_exporter/releases/download/v1.13.1/sha256sums.txt
+[2026-12-19 11:50:00] [DRY-RUN] [node_exporter] Would install binaries (root:root 0755): /opt/server-monitoring/bin/node_exporter
+[2026-12-19 11:50:00] [DRY-RUN] [node_exporter] Would configure Node Exporter (root:root 0644): /etc/server-monitoring/node_exporter/flags.env
+[2026-12-19 11:50:00] [DRY-RUN] [node_exporter] Would configure ExecStart: /opt/server-monitoring/bin/node_exporter $NODE_EXPORTER_ARGS (from flags.env: --web.listen-address=127.0.0.1:9100)
+[2026-12-19 11:50:00] [DRY-RUN] [node_exporter] Would apply security settings: NoNewPrivileges=true; ProtectSystem=strict; ProtectHome=read-only; PrivateTmp=true
+[2026-12-19 11:50:00] [DRY-RUN] [loader] Would pull pinned image gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab (pinned (sha256:afa5c872c891...)) via docker
+[2026-12-19 11:50:00] [DRY-RUN] [loader] Authoritative config for Docker API Proxy is systemd unit (root:root 0644): /etc/systemd/system/server-monitoring-docker-proxy.service
+[2026-12-19 11:50:00] [DRY-RUN] [loader] Would configure ExecStart: /usr/bin/docker run --rm --name server-monitoring-docker-proxy --network server-monitoring-cadvisor-net --cap-drop ALL --security-opt no-new-privileges:true --read-only --cpus 0.1 --memory 64m ... gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab /usr/local/bin/docker-proxy --listen=:2375 --socket=/var/run/docker.sock
+[2026-12-19 11:50:00] [DRY-RUN] [loader] Would apply security settings: --cap-drop=ALL, --security-opt=no-new-privileges:true, --read-only, --cpus=0.1, --memory=64m; internal-only network server-monitoring-cadvisor-net (no host port published); GET/HEAD allowlist only (POST/PUT/PATCH/DELETE rejected 405; unapproved paths 403); Config.Env/Cmd/Entrypoint/Labels/Binds/Mounts redacted
+[2026-12-19 11:50:00] [DRY-RUN] [cadvisor] Would pull pinned image ghcr.io/google/cadvisor:v0.56.2@sha256:5534ae91cbf3428998d60428d107cfdd97272d80658534ac6e54d8ce3b0c4d72 (v0.56.2) via docker
+[2026-12-19 11:50:00] [DRY-RUN] [cadvisor] Authoritative config for cAdvisor is systemd unit (root:root 0644): /etc/systemd/system/server-monitoring-cadvisor.service
+[2026-12-19 11:50:00] [DRY-RUN] [cadvisor] Would configure ExecStart: /usr/bin/docker run --rm --name server-monitoring-cadvisor --publish 127.0.0.1:8080:8080 --cap-drop ALL --security-opt no-new-privileges:true --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cpus 0.5 --memory 256m --network server-monitoring-cadvisor-net --volume /:/rootfs:ro --volume /sys:/sys:ro --volume /sys/fs/cgroup:/sys/fs/cgroup:ro --volume /dev/disk:/dev/disk:ro ghcr.io/google/cadvisor:v0.56.2@sha256:5534ae91cbf3428998d60428d107cfdd97272d80658534ac6e54d8ce3b0c4d72 -docker=tcp://server-monitoring-docker-proxy:2375
+[2026-12-19 11:50:00] [DRY-RUN] [cadvisor] Would apply security settings: Restricted profile: --cap-drop=ALL, --security-opt=no-new-privileges:true, --read-only, --tmpfs /tmp:rw,noexec,nosuid,size=64m; resource limits: --cpus=0.5 --memory=256m; no host PID or host network namespace; no direct Docker socket mount; all host mounts are read-only (:ro); --publish=127.0.0.1:8080:8080 (bound strictly to localhost); Docker API access: via server-monitoring-docker-proxy on internal-only network server-monitoring-cadvisor-net (GET/HEAD allowlist, Config.Env redacted)
+[2026-12-19 11:50:00] [DRY-RUN] [process_exporter] Would download Process Exporter v0.8.7 (linux/amd64) from https://github.com/ncabatoff/process-exporter/releases/download/v0.8.7/process-exporter-0.8.7.linux-amd64.tar.gz
+[2026-12-19 11:50:00] [DRY-RUN] [process_exporter] Would verify SHA256 checksum from https://github.com/ncabatoff/process-exporter/releases/download/v0.8.7/checksums.txt
+[2026-12-19 11:50:00] [DRY-RUN] [process_exporter] Would install binaries (root:root 0755): /opt/server-monitoring/bin/process-exporter
+[2026-12-19 11:50:00] [DRY-RUN] [process_exporter] Would configure Process Exporter (root:root 0644): /etc/server-monitoring/process_exporter/process-exporter.yml
+[2026-12-19 11:50:00] [DRY-RUN] [process_exporter] Would configure ExecStart: /opt/server-monitoring/bin/process-exporter --config.path=/etc/server-monitoring/process_exporter/process-exporter.yml --web.listen-address=127.0.0.1:9256
+[2026-12-19 11:50:00] [DRY-RUN] [process_exporter] Would apply security settings: NoNewPrivileges=true; ProtectSystem=strict; ProtectHome=read-only; PrivateTmp=true
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would download Prometheus v3.13.6 LTS (linux/amd64) from https://github.com/prometheus/prometheus/releases/download/v3.13.6/prometheus-3.13.6.linux-amd64.tar.gz
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would verify SHA256 checksum from https://github.com/prometheus/prometheus/releases/download/v3.13.6/sha256sums.txt
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would install binaries (root:root 0755): /opt/server-monitoring/bin/prometheus, /opt/server-monitoring/bin/promtool
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would configure Prometheus (root:root 0644): /etc/server-monitoring/prometheus/prometheus.yml
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would configure retention: 15d (--storage.tsdb.retention.time=15d)
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would configure ExecStart: /opt/server-monitoring/bin/prometheus --config.file=/etc/server-monitoring/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/server-monitoring/prometheus --storage.tsdb.retention.time=15d --web.listen-address=127.0.0.1:9090
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would apply security settings: NoNewPrivileges=true; ProtectSystem=strict; ReadWritePaths=/var/lib/server-monitoring/prometheus; ProtectHome=read-only; PrivateTmp=true
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would configure scrape job "prometheus" (host=sandbox, exporter=prometheus) -> 127.0.0.1:9090
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would configure scrape job "node_exporter" (host=sandbox, exporter=node_exporter) -> 127.0.0.1:9100
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would configure scrape job "cadvisor" (host=sandbox, exporter=cadvisor) -> 127.0.0.1:8080
+[2026-12-19 11:50:00] [DRY-RUN] [prometheus] Would configure scrape job "process_exporter" (host=sandbox, exporter=process_exporter) -> 127.0.0.1:9256
+[2026-12-19 11:50:00] [DRY-RUN] [systemd] Would create and enable systemd services at boot (journald logging): /etc/systemd/system/server-monitoring-node-exporter.service, /etc/systemd/system/server-monitoring-docker-proxy.service, /etc/systemd/system/server-monitoring-cadvisor.service, /etc/systemd/system/server-monitoring-process-exporter.service, /etc/systemd/system/server-monitoring-prometheus.service
+[2026-12-19 11:50:00] [DRY-RUN] [systemd] Would start monitoring services: server-monitoring-node-exporter.service, server-monitoring-docker-proxy.service, server-monitoring-cadvisor.service, server-monitoring-process-exporter.service, server-monitoring-prometheus.service
+[2026-12-19 11:50:00] [INFO] [dry-run] No host modifications performed
+[2026-12-19 11:50:00] [INFO] [setup] Setup exiting

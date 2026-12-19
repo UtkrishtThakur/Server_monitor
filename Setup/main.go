@@ -19,6 +19,7 @@ import (
 type appConfig struct {
 	Mode              loader.ExecutionMode
 	AllowConfigBackup bool
+	Ports             loader.PortConfig
 	ShowHelp          bool
 }
 
@@ -48,6 +49,11 @@ func parseArgs(args []string, out io.Writer) (appConfig, error) {
 	fs.BoolVar(&detectOnly, "detect-only", false, "Detect and display host environment information, then exit without modifying the host")
 	fs.BoolVar(&dryRun, "dry-run", false, "Run host detection, interactive selection, and installation planning without making host changes")
 	fs.BoolVar(&cfg.AllowConfigBackup, "allow-config-backup", false, "Back up and update user-managed configuration files instead of leaving a .suggested file")
+	fs.IntVar(&cfg.Ports.NodeExporterPort, "node-exporter-port", 0, "Override Node Exporter TCP port (default 9100)")
+	fs.IntVar(&cfg.Ports.PrometheusPort, "prometheus-port", 0, "Override Prometheus TCP port (default 9090)")
+	fs.IntVar(&cfg.Ports.CadvisorPort, "cadvisor-port", 0, "Override cAdvisor TCP port (default 8080)")
+	fs.IntVar(&cfg.Ports.ProcessExporterPort, "process-exporter-port", 0, "Override Process Exporter TCP port (default 9256)")
+	fs.BoolVar(&cfg.Ports.AutoAllocate, "auto-allocate-ports", false, "Automatically pick a free alternative localhost port when a default port is occupied")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -104,6 +110,17 @@ Options:
   --allow-config-backup
                   Back up and replace user-managed configuration files instead of
                   preserving them and writing a .suggested file.
+  --node-exporter-port <port>
+                  Override Node Exporter TCP port (default 9100).
+  --prometheus-port <port>
+                  Override Prometheus TCP port (default 9090).
+  --cadvisor-port <port>
+                  Override cAdvisor TCP port (default 8080).
+  --process-exporter-port <port>
+                  Override Process Exporter TCP port (default 9256).
+  --auto-allocate-ports
+                  Select a safe free alternative localhost port when a requested
+                  port is occupied instead of blocking installation.
 
 Note: --detect-only and --dry-run are mutually exclusive.
 `, cli.ProductName, cli.ProductVersion)
@@ -141,6 +158,15 @@ func run(cfg appConfig) error {
 	ctx := context.Background()
 	opts := loader.DefaultInstallOptions()
 	opts.AllowConfigBackup = cfg.AllowConfigBackup
+	if cfg.Ports.BindHost != "" || cfg.Ports.NodeExporterPort != 0 || cfg.Ports.PrometheusPort != 0 || cfg.Ports.CadvisorPort != 0 || cfg.Ports.ProcessExporterPort != 0 || cfg.Ports.AutoAllocate {
+		if cfg.Ports.BindHost == "" {
+			cfg.Ports.BindHost = opts.Ports.BindHost
+		}
+		if cfg.Ports.MaxSearchOffset == 0 {
+			cfg.Ports.MaxSearchOffset = opts.Ports.MaxSearchOffset
+		}
+		opts.Ports = cfg.Ports
+	}
 
 	if cfg.Mode == loader.ModeDetectOnly {
 		if _, err := loader.ExecutePlan(ctx, nil, cfg.Mode, opts, os.Stdout, logger); err != nil {
@@ -245,6 +271,9 @@ func logDetectionResults(dlog *logging.ComponentLogger, info *detector.SystemInf
 	dlog.Info("Init system: %s", info.InitSystem)
 	dlog.Info("cgroups version: %s", info.CgroupsVersion)
 	dlog.Info("Container runtime: %s", info.Containers.Summary)
+	if info.Security.Summary != "" {
+		dlog.Info("Security policies: %s", info.Security.Summary)
+	}
 	if info.ProcFS.Notes != "" {
 		dlog.Info("ProcFS visibility: %s", info.ProcFS.Notes)
 	}

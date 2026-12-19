@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -86,6 +86,7 @@ type InstallPlan struct {
 	Directories         []DirectorySpec
 	ServiceAccounts     []string
 	InternalNetworks    []string
+	Ports               PortPlan
 	Components          []ComponentPlan
 	ScrapeTargets       []ScrapeTarget
 	RollbackActions     []string
@@ -155,6 +156,47 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 	paths := opts.Paths
 	precheck := runPreInstallChecksWithEnv(sysInfo, req, opts, pEnv)
 
+	portProbe := PortProbe{
+		ProcNetTCPPaths: pEnv.procNetTCPPaths,
+		CheckListening: func(host string, port int) bool {
+			if pEnv.dialPort != nil {
+				return pEnv.dialPort(port)
+			}
+			return isTCPPortOccupied(host, port)
+		},
+		IsServiceActive: pEnv.isServiceActive,
+		IdentifyOwner:   identifyPortOwner,
+	}
+	portPlan, err := AllocatePortsWithProbe(req, opts.Ports, portProbe)
+	if err != nil {
+		return nil, err
+	}
+
+	// If explicit port overrides or auto-allocation are active, replace the default port check
+	// entries/conflicts produced by runPreInstallChecksWithEnv with the centralized PortPlan results.
+	if opts.Ports.AutoAllocate || opts.Ports.NodeExporterPort != 0 || opts.Ports.PrometheusPort != 0 || opts.Ports.CadvisorPort != 0 || opts.Ports.ProcessExporterPort != 0 {
+		var filteredConflicts []string
+		for _, c := range precheck.Conflicts {
+			if strings.HasPrefix(c, "port ") {
+				continue
+			}
+			filteredConflicts = append(filteredConflicts, c)
+		}
+		precheck.Conflicts = append(filteredConflicts, portPlan.Conflicts...)
+		precheck.Warnings = append(precheck.Warnings, portPlan.Warnings...)
+		precheck.PortChecks = precheck.PortChecks[:0]
+		for _, ap := range portPlan.Entries {
+			precheck.PortChecks = append(precheck.PortChecks, PortCheckResult{
+				Port:           ap.AllocatedPort,
+				Address:        ap.Address,
+				Component:      ap.Component,
+				Occupied:       ap.Occupied,
+				ManagedService: ap.ManagedService,
+				Status:         ap.Reason,
+			})
+		}
+	}
+
 	plan := &InstallPlan{
 		System:              sysInfo,
 		Paths:               paths,
@@ -163,7 +205,8 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 		SupportedFeatures:   append([]string(nil), req.SupportedFeatures...),
 		UnsupportedFeatures: append([]string(nil), req.UnsupportedFeatures...),
 		Directories:         PlannedDirectories(paths, req.EnableNodeExporter, req.EnableCadvisor, req.EnableProcessExporter, req.EnablePrometheus),
-		ScrapeTargets:       BuildScrapeTargets(req),
+		Ports:               portPlan,
+		ScrapeTargets:       portPlan.BuildScrapeTargets(req),
 		InitSystem:          sysInfo.InitSystem,
 		InitSupported:       sysInfo.InitSystem == "systemd",
 		Precheck:            precheck,
@@ -173,6 +216,13 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 	if !plan.InitSupported {
 		plan.Warnings = append(plan.Warnings,
 			fmt.Sprintf("detected init system %q is not systemd; normal installation requires systemd", sysInfo.InitSystem))
+	}
+	if len(sysInfo.Security.Warnings) > 0 {
+		plan.Warnings = append(plan.Warnings, sysInfo.Security.Warnings...)
+	}
+	if req.EnableCadvisor && sysInfo.Security.SELinux.Enabled && sysInfo.Security.SELinux.Mode == "enforcing" {
+		plan.Warnings = append(plan.Warnings,
+			"cAdvisor with SELinux enforcing: installer will NOT disable SELinux, add label=disable, or switch to --privileged; verify host policy permits read-only socket/cgroup access")
 	}
 
 	addAccount := func(acct string) {
@@ -192,6 +242,10 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 		}
 		neEnvPath := filepath.Join(paths.ConfigDir, "node_exporter", "flags.env")
 		addAccount(rel.ServiceAccount)
+		neAddr := portPlan.NodeExporter.Address
+		if neAddr == "" {
+			neAddr = rel.ListenAddr
+		}
 		plan.Components = append(plan.Components, ComponentPlan{
 			Name:             rel.Name,
 			Version:          rel.Label,
@@ -208,8 +262,8 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 			EnabledAtBoot:    true,
 			ExecCommand:      NodeExporterExecCommand(paths),
 			SecuritySettings: NodeExporterSecuritySettings(),
-			ListenAddr:       rel.ListenAddr,
-			HealthURL:        "http://" + rel.ListenAddr + "/metrics",
+			ListenAddr:       neAddr,
+			HealthURL:        "http://" + neAddr + "/metrics",
 			Purpose:          nodeExporterPurpose(req.SupportedFeatures),
 		})
 	}
@@ -257,6 +311,10 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 			})
 		}
 
+		cadAddr := portPlan.Cadvisor.Address
+		if cadAddr == "" {
+			cadAddr = rel.ListenAddr
+		}
 		plan.Components = append(plan.Components, ComponentPlan{
 			Name:             rel.Name,
 			Version:          rel.Label,
@@ -272,8 +330,8 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 			EnabledAtBoot:    true,
 			ExecCommand:      CadvisorExecCommand(runtimeBin, sysInfo, runtimeName, req.CadvisorProfile),
 			SecuritySettings: CadvisorSecurityNotes(req.CadvisorProfile, runtimeName),
-			ListenAddr:       rel.ListenAddr,
-			HealthURL:        "http://" + rel.ListenAddr + "/metrics",
+			ListenAddr:       cadAddr,
+			HealthURL:        "http://" + cadAddr + "/metrics",
 			Purpose:          "Container Monitoring (CPU, memory, network, filesystem)",
 		})
 	}
@@ -282,6 +340,10 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 		rel := Versions.ProcessExporter
 		peCfgPath := filepath.Join(paths.ConfigDir, "process_exporter", "process-exporter.yml")
 		addAccount(rel.ServiceAccount)
+		peAddr := portPlan.ProcessExporter.Address
+		if peAddr == "" {
+			peAddr = rel.ListenAddr
+		}
 		plan.Components = append(plan.Components, ComponentPlan{
 			Name:             rel.Name,
 			Version:          rel.Label,
@@ -298,8 +360,8 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 			EnabledAtBoot:    true,
 			ExecCommand:      ProcessExporterExecCommand(paths, peCfgPath),
 			SecuritySettings: ProcessExporterSecuritySettings(),
-			ListenAddr:       rel.ListenAddr,
-			HealthURL:        "http://" + rel.ListenAddr + "/metrics",
+			ListenAddr:       peAddr,
+			HealthURL:        "http://" + peAddr + "/metrics",
 			Purpose:          "Process Monitoring (CPU, memory, threads grouped by executable)",
 		})
 	}
@@ -309,6 +371,10 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 		promConfigPath := filepath.Join(paths.ConfigDir, "prometheus", "prometheus.yml")
 		promDataPath := filepath.Join(paths.DataDir, "prometheus")
 		addAccount(rel.ServiceAccount)
+		promAddr := portPlan.Prometheus.Address
+		if promAddr == "" {
+			promAddr = rel.ListenAddr
+		}
 		plan.Components = append(plan.Components, ComponentPlan{
 			Name:           rel.Name,
 			Version:        rel.Label,
@@ -330,8 +396,8 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 			EnabledAtBoot:    true,
 			ExecCommand:      PrometheusExecCommand(paths, promConfigPath, promDataPath),
 			SecuritySettings: PrometheusSecuritySettings(promDataPath),
-			ListenAddr:       rel.ListenAddr,
-			HealthURL:        "http://" + rel.ListenAddr + "/-/ready",
+			ListenAddr:       promAddr,
+			HealthURL:        "http://" + promAddr + "/-/ready",
 			Purpose:          "Time-series metrics collection, validation & storage",
 		})
 	}
@@ -398,13 +464,36 @@ func executePlanWithRunner(ctx context.Context, plan *InstallPlan, mode Executio
 			return nil, errors.New("root privileges are required to install binaries, system users, and systemd services (re-run with sudo)")
 		}
 
+		rb := NewRollbackState()
+		if promDataDir := filepath.Join(opts.Paths.DataDir, "prometheus"); dirExists(promDataDir) {
+			rb.ProtectDir(promDataDir)
+		}
+
 		for _, acct := range plan.ServiceAccounts {
+			_, lookupErr := user.Lookup(acct)
+			existed := lookupErr == nil
 			if err := runner.ensureUser(acct, logger); err != nil {
+				rb.Rollback(ctx, logger)
 				return nil, err
 			}
+			rb.RecordUser(acct, existed)
+		}
+
+		dirExisted := make(map[string]bool, len(plan.Directories))
+		for _, d := range plan.Directories {
+			dirExisted[d.Path] = dirExists(d.Path)
 		}
 		if err := runner.ensureDirSpecs(plan.Directories, true, logger); err != nil {
+			for _, d := range plan.Directories {
+				if !dirExisted[d.Path] && dirExists(d.Path) {
+					rb.RecordDirectory(d.Path, false)
+				}
+			}
+			rb.Rollback(ctx, logger)
 			return nil, fmt.Errorf("prepare installation directories: %w", err)
+		}
+		for _, d := range plan.Directories {
+			rb.RecordDirectory(d.Path, dirExisted[d.Path])
 		}
 
 		hostLogPath := filepath.Join(opts.Paths.LogDir, "setup.log")
@@ -419,53 +508,104 @@ func executePlanWithRunner(ctx context.Context, plan *InstallPlan, mode Executio
 		var statuses []ComponentStatus
 		var serviceNames []string
 		for _, comp := range plan.Components {
+			unitBackup, _ := CaptureFileBackup(comp.ServiceUnitPath)
+			binBackups := make([]FileBackup, 0, len(comp.Binaries))
+			for _, b := range comp.Binaries {
+				if bk, bkErr := CaptureFileBackup(b); bkErr == nil {
+					binBackups = append(binBackups, bk)
+				}
+			}
+			cfgBackups := make([]FileBackup, 0, len(comp.ConfigFiles))
+			for _, cf := range comp.ConfigFiles {
+				if bk, bkErr := CaptureFileBackup(cf); bkErr == nil {
+					cfgBackups = append(cfgBackups, bk)
+				}
+			}
+			trackComponentArtifacts := func(st ComponentStatus) {
+				if !st.AlreadyExists {
+					if unitBackup.Path != "" && (unitBackup.Existed || fileExists(unitBackup.Path)) {
+						rb.RecordUnitFile(unitBackup)
+					}
+					for _, bk := range binBackups {
+						if bk.Path != "" && (bk.Existed || fileExists(bk.Path)) {
+							rb.RecordFile(bk)
+						}
+					}
+					for _, bk := range cfgBackups {
+						if bk.Path != "" && (bk.Existed || fileExists(bk.Path)) {
+							rb.RecordFile(bk)
+						}
+					}
+					if st.ServiceName != "" {
+						unit := st.ServiceName + ".service"
+						rb.RecordServiceEnabled(unit, false)
+						rb.RecordServiceStarted(unit, false)
+					}
+				}
+			}
+
 			switch comp.Name {
 			case Versions.NodeExporter.Name:
 				st, err := runner.installNodeExporter(ctx, plan.System, opts, logger)
 				if err != nil {
+					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install Node Exporter: %w", err)
 				}
+				trackComponentArtifacts(st)
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			case "Docker API Proxy":
 				st, err := runner.installDockerProxy(ctx, plan.System, opts, logger)
 				if err != nil {
-					rollbackInstalled(statuses, logger)
+					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install Docker API Proxy: %w", err)
+				}
+				trackComponentArtifacts(st)
+				if !st.AlreadyExists {
+					rb.RecordDockerContainer(DockerProxyServiceName, false)
+					rb.RecordDockerNetwork(CadvisorInternalNetwork, false)
 				}
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			case Versions.Cadvisor.Name:
 				st, err := runner.installCadvisor(ctx, plan.System, opts, logger)
 				if err != nil {
-					rollbackInstalled(statuses, logger)
+					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install cAdvisor: %w", err)
+				}
+				trackComponentArtifacts(st)
+				if !st.AlreadyExists {
+					rb.RecordDockerContainer(Versions.Cadvisor.ServiceName, false)
 				}
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			case Versions.ProcessExporter.Name:
 				st, err := runner.installProcessExp(ctx, plan.System, opts, logger)
 				if err != nil {
-					rollbackInstalled(statuses, logger)
+					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install Process Exporter: %w", err)
 				}
+				trackComponentArtifacts(st)
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			case Versions.Prometheus.Name:
 				st, err := runner.installPrometheus(ctx, plan.System, plan.ScrapeTargets, opts, logger)
 				if err != nil {
-					rollbackInstalled(statuses, logger)
+					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install Prometheus: %w", err)
 				}
+				trackComponentArtifacts(st)
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			default:
+				rb.Rollback(ctx, logger)
 				return nil, fmt.Errorf("unknown planned component %q", comp.Name)
 			}
 		}
 
 		for _, st := range statuses {
 			if !st.Verified {
+				rb.Rollback(ctx, logger)
 				return nil, fmt.Errorf("component %s service/endpoint verification did not complete", st.Name)
 			}
 		}
@@ -726,19 +866,14 @@ func RenderPlanDetails(plan *InstallPlan, title string, out io.Writer) {
 	fmt.Fprintf(out, "============================================================\n")
 }
 
-func rollbackInstalled(statuses []ComponentStatus, logger *logging.Logger) {
-	clog := logger.WithComponent("rollback")
-	for i := len(statuses) - 1; i >= 0; i-- {
-		st := statuses[i]
-		if st.AlreadyExists {
-			clog.Info("Skipping rollback for pre-existing component: %s", st.Name)
-			continue
-		}
-		unit := st.ServiceName + ".service"
-		clog.Warn("Rolling back newly installed service: %s", unit)
-		_ = exec.Command("systemctl", "stop", unit).Run()
-		_ = exec.Command("systemctl", "disable", unit).Run()
-	}
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func collectPlanWarnings(plan *InstallPlan) []string {

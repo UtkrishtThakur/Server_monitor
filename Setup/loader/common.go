@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -56,6 +59,7 @@ type InstallOptions struct {
 	Paths              Paths
 	AllowConfigBackup  bool
 	CadvisorProfile    CadvisorProfile
+	Ports              PortConfig
 	HTTPClient         *http.Client
 	SkipServiceControl bool
 }
@@ -65,6 +69,7 @@ func DefaultInstallOptions() InstallOptions {
 	return InstallOptions{
 		Paths:             DefaultPaths(),
 		AllowConfigBackup: false,
+		Ports:             DefaultPortConfig(),
 		HTTPClient: &http.Client{
 			Timeout: 5 * time.Minute,
 		},
@@ -189,21 +194,239 @@ func MapUpstreamArch(detectedArch string) ([]string, error) {
 	}
 }
 
-// FetchChecksums downloads and parses an upstream sha256sums.txt file.
-func FetchChecksums(ctx context.Context, client *http.Client, url string) (map[string]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build checksum request: %w", err)
+// RetryPolicy controls bounded exponential backoff for idempotent HTTP GET requests.
+type RetryPolicy struct {
+	MaxAttempts    int
+	BaseDelay      time.Duration
+	MaxDelay       time.Duration
+	MaxRetryAfter  time.Duration
+	JitterFraction float64
+}
+
+// DefaultRetryPolicy returns a conservative bounded retry policy.
+func DefaultRetryPolicy() RetryPolicy {
+	return RetryPolicy{
+		MaxAttempts:    3,
+		BaseDelay:      500 * time.Millisecond,
+		MaxDelay:       8 * time.Second,
+		MaxRetryAfter:  15 * time.Second,
+		JitterFraction: 0.2,
 	}
-	resp, err := client.Do(req)
+}
+
+func (p RetryPolicy) normalized() RetryPolicy {
+	def := DefaultRetryPolicy()
+	if p.MaxAttempts <= 0 {
+		p.MaxAttempts = def.MaxAttempts
+	}
+	if p.BaseDelay <= 0 {
+		p.BaseDelay = def.BaseDelay
+	}
+	if p.MaxDelay <= 0 {
+		p.MaxDelay = def.MaxDelay
+	}
+	if p.MaxRetryAfter <= 0 {
+		p.MaxRetryAfter = def.MaxRetryAfter
+	}
+	if p.JitterFraction < 0 || p.JitterFraction > 1 {
+		p.JitterFraction = def.JitterFraction
+	}
+	return p
+}
+
+func isTransientStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func isTransientNetErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return true
+		}
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{"connection reset", "connection refused", "temporary failure", "broken pipe", "timeout", "no such host"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseRetryAfter(val string, maxWait time.Duration) (time.Duration, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0, false
+	}
+	if secs, err := strconv.Atoi(val); err == nil && secs >= 0 {
+		d := time.Duration(secs) * time.Second
+		if d > maxWait {
+			d = maxWait
+		}
+		return d, true
+	}
+	if t, err := http.ParseTime(val); err == nil {
+		d := time.Until(t)
+		if d < 0 {
+			d = 0
+		}
+		if d > maxWait {
+			d = maxWait
+		}
+		return d, true
+	}
+	return 0, false
+}
+
+func computeBackoffDelay(attempt int, p RetryPolicy) time.Duration {
+	delay := p.BaseDelay
+	for i := 1; i < attempt; i++ {
+		if delay >= p.MaxDelay/2 {
+			delay = p.MaxDelay
+			break
+		}
+		delay *= 2
+	}
+	if delay > p.MaxDelay {
+		delay = p.MaxDelay
+	}
+	if p.JitterFraction > 0 && delay > 0 {
+		jitterRange := int64(float64(delay) * p.JitterFraction)
+		if jitterRange > 0 {
+			delta := rand.Int63n(jitterRange*2+1) - jitterRange
+			delay += time.Duration(delta)
+			if delay < 0 {
+				delay = 0
+			}
+		}
+	}
+	return delay
+}
+
+func redactURLForLog(rawURL string) string {
+	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("download checksums from %s: %w", url, err)
+		return "<invalid-url>"
+	}
+	if u.User != nil {
+		u.User = url.User("REDACTED")
+	}
+	q := u.Query()
+	for k := range q {
+		lk := strings.ToLower(k)
+		if strings.Contains(lk, "token") || strings.Contains(lk, "key") || strings.Contains(lk, "sig") || strings.Contains(lk, "secret") || strings.Contains(lk, "auth") {
+			q.Set(k, "REDACTED")
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// HTTPGetWithRetry performs an idempotent HTTP GET request with bounded exponential backoff
+// for transient network and HTTP errors. Permanent 4xx errors are never retried.
+func HTTPGetWithRetry(ctx context.Context, client *http.Client, rawURL string, policy RetryPolicy, logger *logging.Logger) (*http.Response, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	p := policy.normalized()
+	safeURL := redactURLForLog(rawURL)
+	var lastErr error
+
+	for attempt := 1; attempt <= p.MaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("request cancelled before attempt %d for %s: %w", attempt, safeURL, err)
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("build GET request for %s: %w", safeURL, err)
+		}
+
+		resp, err := client.Do(req)
+		if err == nil && resp.StatusCode == http.StatusOK {
+			if attempt > 1 && logger != nil {
+				logger.Info("HTTP GET succeeded on attempt %d/%d: %s", attempt, p.MaxAttempts, safeURL)
+			}
+			return resp, nil
+		}
+
+		var wait time.Duration
+		retryable := false
+		if err != nil {
+			lastErr = fmt.Errorf("HTTP GET %s (attempt %d/%d): %w", safeURL, attempt, p.MaxAttempts, err)
+			retryable = isTransientNetErr(err)
+		} else {
+			code := resp.StatusCode
+			retryAfterHeader := resp.Header.Get("Retry-After")
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP GET %s failed (attempt %d/%d): HTTP %d", safeURL, attempt, p.MaxAttempts, code)
+			retryable = isTransientStatus(code)
+			if retryable && code == http.StatusTooManyRequests {
+				if ra, ok := parseRetryAfter(retryAfterHeader, p.MaxRetryAfter); ok {
+					wait = ra
+				}
+			}
+		}
+
+		if !retryable || attempt == p.MaxAttempts {
+			if logger != nil && attempt > 1 {
+				logger.Warn("HTTP GET failed permanently after %d/%d attempts: %v", attempt, p.MaxAttempts, lastErr)
+			}
+			return nil, lastErr
+		}
+
+		if wait == 0 {
+			wait = computeBackoffDelay(attempt, p)
+		}
+		if logger != nil {
+			logger.Warn("Transient download failure (%v); retrying in %s", lastErr, wait.Round(time.Millisecond))
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("request cancelled while backing off for %s: %w", safeURL, ctx.Err())
+		case <-timer.C:
+		}
+	}
+	return nil, lastErr
+}
+
+// FetchChecksums downloads and parses an upstream sha256sums.txt file with bounded retries.
+func FetchChecksums(ctx context.Context, client *http.Client, url string) (map[string]string, error) {
+	return FetchChecksumsWithPolicy(ctx, client, url, DefaultRetryPolicy(), nil)
+}
+
+// FetchChecksumsWithPolicy downloads and parses an upstream sha256sums.txt using the given retry policy.
+func FetchChecksumsWithPolicy(ctx context.Context, client *http.Client, url string, policy RetryPolicy, logger *logging.Logger) (map[string]string, error) {
+	resp, err := HTTPGetWithRetry(ctx, client, url, policy, logger)
+	if err != nil {
+		return nil, fmt.Errorf("download checksums from %s: %w", redactURLForLog(url), err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("checksums download failed from %s: HTTP %d", url, resp.StatusCode)
-	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
@@ -245,25 +468,22 @@ func ParseSHA256Sums(content string) (map[string]string, error) {
 	return sums, nil
 }
 
-// DownloadFile downloads url to destPath atomically and logs progress.
+// DownloadFile downloads url to destPath atomically with bounded retries and logs progress.
 func DownloadFile(ctx context.Context, client *http.Client, url, destPath string, logger *logging.Logger) error {
+	return DownloadFileWithPolicy(ctx, client, url, destPath, DefaultRetryPolicy(), logger)
+}
+
+// DownloadFileWithPolicy downloads url to destPath atomically using the given retry policy.
+func DownloadFileWithPolicy(ctx context.Context, client *http.Client, url, destPath string, policy RetryPolicy, logger *logging.Logger) error {
 	if logger != nil {
-		logger.Info("Downloading %s", url)
+		logger.Info("Downloading %s", redactURLForLog(url))
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := HTTPGetWithRetry(ctx, client, url, policy, logger)
 	if err != nil {
-		return fmt.Errorf("build download request: %w", err)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("download %s: %w", url, err)
+		return fmt.Errorf("download %s: %w", redactURLForLog(url), err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s failed: HTTP %d", url, resp.StatusCode)
-	}
 
 	tmpPath := destPath + ".part"
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)

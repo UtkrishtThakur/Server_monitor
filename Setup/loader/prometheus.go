@@ -33,17 +33,26 @@ type ScrapeTarget struct {
 	Targets  []string
 }
 
+// PrometheusTargetDetail represents a single active or dropped target from /api/v1/targets.
+type PrometheusTargetDetail struct {
+	Labels             map[string]string `json:"labels"`
+	DiscoveredLabels   map[string]string `json:"discoveredLabels,omitempty"`
+	ScrapePool         string            `json:"scrapePool,omitempty"`
+	ScrapeURL          string            `json:"scrapeUrl,omitempty"`
+	GlobalURL          string            `json:"globalUrl,omitempty"`
+	LastError          string            `json:"lastError,omitempty"`
+	LastScrape         string            `json:"lastScrape,omitempty"`
+	LastScrapeDuration float64           `json:"lastScrapeDuration,omitempty"`
+	Health             string            `json:"health,omitempty"`
+	ScrapeInterval     string            `json:"scrapeInterval,omitempty"`
+	ScrapeTimeout      string            `json:"scrapeTimeout,omitempty"`
+}
+
 type prometheusTargetsResponse struct {
 	Status string `json:"status"`
 	Data   struct {
-		ActiveTargets []struct {
-			Labels struct {
-				Job string `json:"job"`
-			} `json:"labels"`
-			ScrapeURL string `json:"scrapeUrl"`
-			Health    string `json:"health"`
-			LastError string `json:"lastError"`
-		} `json:"activeTargets"`
+		ActiveTargets  []PrometheusTargetDetail `json:"activeTargets"`
+		DroppedTargets []PrometheusTargetDetail `json:"droppedTargets"`
 	} `json:"data"`
 }
 
@@ -249,7 +258,7 @@ func evaluateTargetsPayload(body []byte, expectedJobs []string) (bool, string) {
 	}
 	states := make(map[string]jobState, len(expectedJobs))
 	for _, tgt := range parsed.Data.ActiveTargets {
-		job := tgt.Labels.Job
+		job := tgt.Labels["job"]
 		cur := states[job]
 		cur.found = true
 		if strings.EqualFold(tgt.Health, "up") {

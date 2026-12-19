@@ -139,6 +139,15 @@ func (m *Menu) DisplaySystemInfo(info *detector.SystemInfo) {
 	fmt.Fprintf(m.out, "  Init System      : %s\n", info.InitSystem)
 	fmt.Fprintf(m.out, "  cgroups Version  : %s\n", info.CgroupsVersion)
 	fmt.Fprintf(m.out, "  Container Runtime: %s\n", info.Containers.Summary)
+	if info.Containers.DockerInstalled {
+		ds := info.Containers.DockerSocket
+		mode := "rootful"
+		if ds.Rootless {
+			mode = "rootless"
+		}
+		fmt.Fprintf(m.out, "  Docker Socket    : path=%s mode=%s uid=%d gid=%d perms=%s access=%s verified=%v\n",
+			ds.Path, mode, ds.OwnerUID, ds.OwnerGID, ds.ModeString, ds.AccessMethod, ds.Verified)
+	}
 	if info.ProcFS.Notes != "" {
 		fmt.Fprintf(m.out, "  ProcFS Visibility: %s\n", info.ProcFS.Notes)
 	}
