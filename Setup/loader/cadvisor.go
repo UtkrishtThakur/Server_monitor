@@ -367,6 +367,33 @@ func InstallCadvisor(ctx context.Context, sysInfo *detector.SystemInfo, opts Ins
 	return status, nil
 }
 
+// formatSystemdExecStart formats an argv slice for a systemd ExecStart= directive,
+// double-quoting any argument containing whitespace, quotes, or backslashes.
+func formatSystemdExecStart(args []string) string {
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = quoteSystemdArg(arg)
+	}
+	return strings.Join(quoted, " ")
+}
+
+func quoteSystemdArg(arg string) string {
+	if arg != "" && !strings.ContainsAny(arg, " \t\n\r\"'\\") {
+		return arg
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		if c == '\\' || c == '"' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 // RenderDockerProxyUnit renders the systemd unit for the restricted read-only Docker API proxy.
 func RenderDockerProxyUnit(runtimeBin string, info *detector.SystemInfo, paths Paths) string {
 	sock := "/var/run/docker.sock"
@@ -414,7 +441,7 @@ func RenderDockerProxyUnit(runtimeBin string, info *detector.SystemInfo, paths P
 		DockerProxyImageRef,
 		"/usr/local/bin/docker-proxy", "--listen=:2375", "--socket=/var/run/docker.sock",
 	)
-	execCmd := strings.Join(args, " ")
+	execCmd := formatSystemdExecStart(args)
 
 	return fmt.Sprintf(`%s
 [Unit]

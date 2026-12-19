@@ -310,7 +310,7 @@ func TestRenderersConfigsAndSystemdUnits(t *testing.T) {
 		"--read-only",
 		"--volume /var/run/docker.sock:/var/run/docker.sock:ro",
 		"Requires=docker.service",
-		"--health-cmd /usr/local/bin/docker-proxy --healthcheck",
+		`--health-cmd "/usr/local/bin/docker-proxy --healthcheck"`,
 		"ExecStartPost=",
 		DockerProxyImageRef,
 		"BindsTo=docker.service " + DockerProxyServiceName + ".service",
@@ -353,6 +353,121 @@ func TestRenderersConfigsAndSystemdUnits(t *testing.T) {
 	if _, err := InstallNodeExporter(context.Background(), info, opts, nil); err == nil {
 		t.Fatal("expected error for non-systemd init system")
 	}
+}
+
+func TestRenderDockerProxyUnitHealthCmdQuoting(t *testing.T) {
+	sysInfo := &detector.SystemInfo{
+		Containers: detector.ContainerRuntimeInfo{
+			DockerSocket: detector.DockerSocketInfo{
+				Path:         "/var/run/docker.sock",
+				OwnerUID:     0,
+				OwnerGID:     999,
+				OwnerKnown:   true,
+				AccessMethod: "group-gid",
+			},
+		},
+	}
+	unit := RenderDockerProxyUnit("/usr/bin/docker", sysInfo, DefaultPaths())
+
+	var execStartLine string
+	for _, line := range strings.Split(unit, "\n") {
+		if strings.HasPrefix(line, "ExecStart=") {
+			execStartLine = strings.TrimPrefix(line, "ExecStart=")
+			break
+		}
+	}
+	if execStartLine == "" {
+		t.Fatalf("ExecStart= line not found in unit:\n%s", unit)
+	}
+
+	wantSubstr := `--health-cmd "/usr/local/bin/docker-proxy --healthcheck"`
+	if !strings.Contains(execStartLine, wantSubstr) {
+		t.Fatalf("ExecStart missing %s:\n%s", wantSubstr, execStartLine)
+	}
+
+	// Tokenize like systemd (respecting double-quoted strings with backslash escapes).
+	tokens := splitSystemdArgs(t, execStartLine)
+	var healthCmdVal string
+	for i := 0; i < len(tokens); i++ {
+		if tokens[i] == "--healthcheck" {
+			t.Fatalf("found standalone --healthcheck token in Docker ExecStart argv: %v", tokens)
+		}
+		if tokens[i] == "--health-cmd" {
+			if i+1 >= len(tokens) {
+				t.Fatalf("--health-cmd missing value in %v", tokens)
+			}
+			healthCmdVal = tokens[i+1]
+		}
+	}
+	if healthCmdVal != "/usr/local/bin/docker-proxy --healthcheck" {
+		t.Fatalf("--health-cmd value = %q, want %q", healthCmdVal, "/usr/local/bin/docker-proxy --healthcheck")
+	}
+
+	// Verify all required security settings remain intact.
+	for _, want := range []string{
+		"--user 65532:65532",
+		"--group-add 999",
+		"--cap-drop ALL",
+		"--security-opt no-new-privileges:true",
+		"--read-only",
+		"--cpus 0.1",
+		"--memory 64m",
+		"--volume /var/run/docker.sock:/var/run/docker.sock:ro",
+		"--network " + CadvisorInternalNetwork,
+		DockerProxyImageRef,
+		"ExecStartPost=",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("Docker proxy unit missing required setting %q:\n%s", want, unit)
+		}
+	}
+	if strings.Contains(unit, "--privileged") || strings.Contains(unit, "--publish") {
+		t.Errorf("Docker proxy unit must not contain --privileged or --publish:\n%s", unit)
+	}
+
+	// Verify escaping for arguments with spaces, quotes, and backslashes.
+	if got := quoteSystemdArg(`a "b"\c`); got != `"a \"b\"\\c"` {
+		t.Errorf("quoteSystemdArg = %q, want %q", got, `"a \"b\"\\c"`)
+	}
+}
+
+func splitSystemdArgs(t *testing.T, line string) []string {
+	t.Helper()
+	var tokens []string
+	var cur strings.Builder
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && inQuote {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if (c == ' ' || c == '\t') && !inQuote {
+			if cur.Len() > 0 {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+			}
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if inQuote {
+		t.Fatalf("unterminated quote in ExecStart: %s", line)
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
 }
 
 func TestPinnedVersionsAndDirectoryPermissions(t *testing.T) {
