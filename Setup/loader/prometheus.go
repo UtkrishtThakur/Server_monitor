@@ -319,6 +319,13 @@ func BuildScrapeTargets(req PlanRequest) []ScrapeTarget {
 			Targets:  []string{Versions.ProcessExporter.ListenAddr},
 		})
 	}
+	if req.EnablePortViewer {
+		targets = append(targets, ScrapeTarget{
+			JobName:  "port-viewer",
+			Exporter: "port_viewer",
+			Targets:  []string{Versions.PortViewer.ListenAddr},
+		})
+	}
 	return targets
 }
 

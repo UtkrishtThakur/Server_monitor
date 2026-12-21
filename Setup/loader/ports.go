@@ -21,6 +21,7 @@ type PortConfig struct {
 	PrometheusPort      int
 	CadvisorPort        int
 	ProcessExporterPort int
+	PortViewerPort      int
 	AutoAllocate        bool
 	BindHost            string
 	MaxSearchOffset     int
@@ -47,6 +48,7 @@ type PortPlan struct {
 	Prometheus      AllocatedPort
 	Cadvisor        AllocatedPort
 	ProcessExporter AllocatedPort
+	PortViewer      AllocatedPort
 	Entries         []AllocatedPort
 	Conflicts       []string
 	Warnings        []string
@@ -353,6 +355,13 @@ func AllocatePortsWithProbe(req PlanRequest, cfg PortConfig, probe PortProbe) (P
 		}
 		plan.Entries = append(plan.Entries, plan.ProcessExporter)
 	}
+	if req.EnablePortViewer {
+		plan.PortViewer, err = checkOne(Versions.PortViewer, cfg.PortViewerPort)
+		if err != nil {
+			return PortPlan{}, err
+		}
+		plan.Entries = append(plan.Entries, plan.PortViewer)
+	}
 	if req.EnablePrometheus {
 		plan.Prometheus, err = checkOne(Versions.Prometheus, cfg.PrometheusPort)
 		if err != nil {
@@ -428,6 +437,17 @@ func (p PortPlan) BuildScrapeTargets(req PlanRequest) []ScrapeTarget {
 		targets = append(targets, ScrapeTarget{
 			JobName:  "process_exporter",
 			Exporter: "process_exporter",
+			Targets:  []string{addr},
+		})
+	}
+	if req.EnablePortViewer {
+		addr := p.PortViewer.Address
+		if addr == "" {
+			addr = Versions.PortViewer.ListenAddr
+		}
+		targets = append(targets, ScrapeTarget{
+			JobName:  "port-viewer",
+			Exporter: "port_viewer",
 			Targets:  []string{addr},
 		})
 	}

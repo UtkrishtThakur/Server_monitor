@@ -53,6 +53,7 @@ func parseArgs(args []string, out io.Writer) (appConfig, error) {
 	fs.IntVar(&cfg.Ports.PrometheusPort, "prometheus-port", 0, "Override Prometheus TCP port (default 9090)")
 	fs.IntVar(&cfg.Ports.CadvisorPort, "cadvisor-port", 0, "Override cAdvisor TCP port (default 8080)")
 	fs.IntVar(&cfg.Ports.ProcessExporterPort, "process-exporter-port", 0, "Override Process Exporter TCP port (default 9256)")
+	fs.IntVar(&cfg.Ports.PortViewerPort, "port-viewer-port", 0, "Override Port Viewer TCP port (default 9257)")
 	fs.BoolVar(&cfg.Ports.AutoAllocate, "auto-allocate-ports", false, "Automatically pick a free alternative localhost port when a default port is occupied")
 
 	if err := fs.Parse(args); err != nil {
@@ -118,6 +119,8 @@ Options:
                   Override cAdvisor TCP port (default 8080).
   --process-exporter-port <port>
                   Override Process Exporter TCP port (default 9256).
+  --port-viewer-port <port>
+                  Override Port Viewer TCP port (default 9257).
   --auto-allocate-ports
                   Select a safe free alternative localhost port when a requested
                   port is occupied instead of blocking installation.
@@ -158,7 +161,7 @@ func run(cfg appConfig) error {
 	ctx := context.Background()
 	opts := loader.DefaultInstallOptions()
 	opts.AllowConfigBackup = cfg.AllowConfigBackup
-	if cfg.Ports.BindHost != "" || cfg.Ports.NodeExporterPort != 0 || cfg.Ports.PrometheusPort != 0 || cfg.Ports.CadvisorPort != 0 || cfg.Ports.ProcessExporterPort != 0 || cfg.Ports.AutoAllocate {
+	if cfg.Ports.BindHost != "" || cfg.Ports.NodeExporterPort != 0 || cfg.Ports.PrometheusPort != 0 || cfg.Ports.CadvisorPort != 0 || cfg.Ports.ProcessExporterPort != 0 || cfg.Ports.PortViewerPort != 0 || cfg.Ports.AutoAllocate {
 		if cfg.Ports.BindHost == "" {
 			cfg.Ports.BindHost = opts.Ports.BindHost
 		}

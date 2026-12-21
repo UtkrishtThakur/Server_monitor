@@ -28,6 +28,7 @@ type Selection struct {
 	ContainerConsentGranted bool
 	ContainerConsentDenied  bool
 	Process                 bool
+	PortViewer              bool
 	Cancelled               bool
 }
 
@@ -38,7 +39,7 @@ func (s Selection) NeedsNodeExporter() bool {
 
 // HasApprovedComponents reports whether at least one approved component remains to install.
 func (s Selection) HasApprovedComponents() bool {
-	return s.NeedsNodeExporter() || (s.Container && s.ContainerConsentGranted) || s.Process
+	return s.NeedsNodeExporter() || (s.Container && s.ContainerConsentGranted) || s.Process || s.PortViewer
 }
 
 // NeedsPrometheus reports whether Prometheus should be installed and configured.
@@ -67,12 +68,15 @@ func (s Selection) SupportedFeatures() []string {
 	if s.Process {
 		out = append(out, "Process Monitoring")
 	}
+	if s.PortViewer {
+		out = append(out, "Port Viewer (Active TCP/UDP ports)")
+	}
 	return out
 }
 
 // HasAny reports whether at least one option is toggled on.
 func (s Selection) HasAny() bool {
-	return s.CPU || s.Memory || s.Disk || s.Network || s.Container || s.Process
+	return s.CPU || s.Memory || s.Disk || s.Network || s.Container || s.Process || s.PortViewer
 }
 
 // ToPlanRequest converts approved user selections into a loader.PlanRequest.
@@ -91,6 +95,7 @@ func (s Selection) ToPlanRequest(info *detector.SystemInfo) loader.PlanRequest {
 		EnableCadvisor:        enableCadvisor,
 		CadvisorProfile:       s.CadvisorProfile,
 		EnableProcessExporter: s.Process,
+		EnablePortViewer:      s.PortViewer,
 		EnablePrometheus:      s.NeedsPrometheus(),
 		SupportedFeatures:     s.SupportedFeatures(),
 		UnsupportedFeatures:   skipped,
@@ -183,7 +188,7 @@ func (m *Menu) PromptSelections(info *detector.SystemInfo) (Selection, error) {
 
 	for {
 		m.renderMenu(sel, info)
-		fmt.Fprint(m.out, "\nEnter option(s) (e.g. 1 2 3, 7 to select all, 8 to continue, 0 to exit): ")
+		fmt.Fprint(m.out, "\nEnter option(s) (e.g. 1 2 3 9, 7 to select all, 8 to continue, 0 to exit): ")
 
 		if !m.in.Scan() {
 			if err := m.in.Err(); err != nil {
@@ -194,7 +199,7 @@ func (m *Menu) PromptSelections(info *detector.SystemInfo) (Selection, error) {
 
 		raw := strings.TrimSpace(m.in.Text())
 		if raw == "" {
-			fmt.Fprintln(m.out, "Invalid input: please enter a menu number (0-8).")
+			fmt.Fprintln(m.out, "Invalid input: please enter a menu number (0-9).")
 			m.logWarn("Empty input entered in monitoring menu")
 			continue
 		}
@@ -240,6 +245,7 @@ func (m *Menu) PromptSelections(info *detector.SystemInfo) (Selection, error) {
 				sel.Network = true
 				sel.Container = true
 				sel.Process = true
+				sel.PortViewer = true
 				m.logInfo("User selected all monitoring options")
 				if !containerOK {
 					fmt.Fprintf(m.out, "Selected all options. Warning: Container Monitoring unavailable (%s).\n", containerReason)
@@ -247,8 +253,14 @@ func (m *Menu) PromptSelections(info *detector.SystemInfo) (Selection, error) {
 				}
 			case "8":
 				continueSelected = true
+			case "9":
+				sel.PortViewer = !sel.PortViewer
+				m.logToggle("Port Viewer (Active TCP/UDP ports)", sel.PortViewer)
+				if sel.PortViewer && info != nil && info.ProcFS.HidePID != "" && info.ProcFS.HidePID != "0" && info.ProcFS.HidePID != "off" {
+					fmt.Fprintf(m.out, "Note: /proc hidepid=%s detected; cross-user port attribution requires CAP_SYS_PTRACE or hidepid group.\n", info.ProcFS.HidePID)
+				}
 			default:
-				fmt.Fprintf(m.out, "Invalid option %q. Valid options are 0 through 8.\n", tok)
+				fmt.Fprintf(m.out, "Invalid option %q. Valid options are 0 through 9.\n", tok)
 				m.logWarn("Invalid menu option entered: %q", tok)
 				invalidToken = true
 			}
@@ -410,6 +422,11 @@ func (m *Menu) renderMenu(sel Selection, info *detector.SystemInfo) {
 		peStatus += fmt.Sprintf(" (limited: /proc hidepid=%s)", info.ProcFS.HidePID)
 	}
 
+	pvStatus := fmt.Sprintf("Available - %s %s (local prebuilt)", loader.Versions.PortViewer.Name, loader.Versions.PortViewer.Label)
+	if info != nil && info.ProcFS.HidePID != "" && info.ProcFS.HidePID != "0" && info.ProcFS.HidePID != "off" {
+		pvStatus += fmt.Sprintf(" (note: /proc hidepid=%s)", info.ProcFS.HidePID)
+	}
+
 	fmt.Fprintln(m.out, "\nWhat would you like to monitor?")
 	fmt.Fprintf(m.out, "  %s [1] CPU Monitoring                 (%s)\n", mark(sel.CPU), neStatus)
 	fmt.Fprintf(m.out, "  %s [2] Memory Monitoring              (%s)\n", mark(sel.Memory), neStatus)
@@ -417,6 +434,7 @@ func (m *Menu) renderMenu(sel Selection, info *detector.SystemInfo) {
 	fmt.Fprintf(m.out, "  %s [4] Network Monitoring             (%s)\n", mark(sel.Network), neStatus)
 	fmt.Fprintf(m.out, "  %s [5] Container Monitoring           (%s)\n", mark(sel.Container), cadStatus)
 	fmt.Fprintf(m.out, "  %s [6] Process Monitoring             (%s)\n", mark(sel.Process), peStatus)
+	fmt.Fprintf(m.out, "  %s [9] Port Viewer (Active TCP/UDP)   (%s)\n", mark(sel.PortViewer), pvStatus)
 	fmt.Fprintln(m.out)
 	fmt.Fprintln(m.out, "      [7] Select All")
 	fmt.Fprintln(m.out, "      [8] Continue")

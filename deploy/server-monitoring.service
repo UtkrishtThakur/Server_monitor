@@ -1,0 +1,23 @@
+[Unit]
+Description=Server Monitoring Docker Compose Stack
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/server-monitoring
+# To enable optional cAdvisor container monitoring, set COMPOSE_PROFILES=cadvisor
+# in .env or pass --profile cadvisor via ./deploy/install-systemd.sh --enable-cadvisor.
+EnvironmentFile=-/opt/server-monitoring/.env
+ExecStart=/usr/bin/docker compose up -d --remove-orphans
+ExecStop=/usr/bin/docker compose down
+ExecReload=/usr/bin/docker compose up -d --remove-orphans
+TimeoutStartSec=180
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

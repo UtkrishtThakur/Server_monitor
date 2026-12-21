@@ -1,0 +1,23 @@
+# Multi-stage runtime image for Server Monitoring Port Viewer.
+# Note: For accurate host-wide port and PID attribution in Docker, run with:
+#   network_mode: host
+#   pid: host
+#   cap_drop: [ALL]
+#   cap_add: [CAP_DAC_READ_SEARCH, CAP_SYS_PTRACE]
+#   security_opt: [no-new-privileges:true]
+FROM golang:1.23.6-bookworm AS builder
+
+ENV CGO_ENABLED=0 \
+    GO111MODULE=on
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN go build -trimpath -ldflags="-s -w" -o /out/port-viewer ./cmd/port-viewer
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /out/port-viewer /usr/local/bin/port-viewer
+EXPOSE 9257
+ENTRYPOINT ["/usr/local/bin/port-viewer"]
+CMD ["--listen=127.0.0.1:9257", "--interval=2s", "--proc-root=/proc"]

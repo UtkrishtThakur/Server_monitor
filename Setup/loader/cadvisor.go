@@ -394,6 +394,11 @@ func quoteSystemdArg(arg string) string {
 	return b.String()
 }
 
+const (
+	dockerProxyContainerBin    = "/usr/local/bin/docker-proxy"
+	dockerProxyStartTimeoutSec = 60
+)
+
 // RenderDockerProxyUnit renders the systemd unit for the restricted read-only Docker API proxy.
 func RenderDockerProxyUnit(runtimeBin string, info *detector.SystemInfo, paths Paths) string {
 	sock := "/var/run/docker.sock"
@@ -432,16 +437,34 @@ func RenderDockerProxyUnit(runtimeBin string, info *detector.SystemInfo, paths P
 		"--cpus", "0.1",
 		"--memory", "64m",
 		"--volume", sock+":/var/run/docker.sock:ro",
-		"--volume", proxyBin+":/usr/local/bin/docker-proxy:ro",
-		"--health-cmd", "/usr/local/bin/docker-proxy --healthcheck",
-		"--health-interval", "5s",
-		"--health-timeout", "3s",
-		"--health-retries", "3",
-		"--health-start-period", "2s",
+		"--volume", proxyBin+":"+dockerProxyContainerBin+":ro",
 		DockerProxyImageRef,
-		"/usr/local/bin/docker-proxy", "--listen=:2375", "--socket=/var/run/docker.sock",
+		dockerProxyContainerBin, "--listen=:2375", "--socket=/var/run/docker.sock",
 	)
 	execCmd := formatSystemdExecStart(args)
+
+	// Host-side readiness loop: directly executes the proxy binary inside the
+	// Distroless container (no /bin/sh inside the container, no Docker HEALTHCHECK).
+	// Uses a wall-clock deadline and per-command timeout so slow daemon calls fail
+	// cleanly before systemd hits TimeoutStartSec.
+	readinessBudgetSec := dockerProxyStartTimeoutSec - 10
+	readinessScript := fmt.Sprintf(
+		`deadline=$(( $(date +%%s) + %d )); seen=0; attempt=0; `+
+			`while [ "$(date +%%s)" -lt "$deadline" ]; do attempt=$((attempt+1)); `+
+			`if state=$(timeout 5 "%s" inspect -f "{{.State.Status}}" "%s" 2>/dev/null); then `+
+			`seen=1; `+
+			`if [ "$state" = "exited" ] || [ "$state" = "dead" ]; then echo "docker-proxy container entered state=$state" >&2; exit 1; fi; `+
+			`if [ "$state" = "running" ] && out=$(timeout 5 "%s" exec "%s" "%s" --healthcheck 2>&1); then echo "docker-proxy ready after $attempt attempt(s)"; exit 0; fi; `+
+			`elif [ "$seen" -eq 1 ]; then `+
+			`echo "docker-proxy container disappeared during startup" >&2; exit 1; `+
+			`fi; `+
+			`sleep 1; done; `+
+			`echo "docker-proxy readiness check timed out after ${attempt} attempt(s) (%ds budget): ${out:-container not running}" >&2; exit 1`,
+		readinessBudgetSec,
+		escapeDoubleQuote(runtimeBin), escapeDoubleQuote(DockerProxyServiceName),
+		escapeDoubleQuote(runtimeBin), escapeDoubleQuote(DockerProxyServiceName), escapeDoubleQuote(dockerProxyContainerBin),
+		readinessBudgetSec,
+	)
 
 	return fmt.Sprintf(`%s
 [Unit]
@@ -449,16 +472,16 @@ Description=Server Monitoring Restricted Docker API Proxy
 After=network-online.target docker.service
 Requires=docker.service
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
-TimeoutStartSec=60
+TimeoutStartSec=%d
 TimeoutStopSec=15
-StartLimitIntervalSec=60
-StartLimitBurst=5
 ExecStartPre=-%s rm -f %s
 ExecStart=%s
-ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do %s inspect --format "{{.State.Health.Status}}" %s 2>/dev/null | grep -qx healthy && exit 0; sleep 0.5; done; exit 1'
+ExecStartPost=/bin/sh -c '%s'
 ExecStop=%s stop -t 10 %s
 ExecStopPost=-%s rm -f %s
 Restart=on-failure
@@ -469,7 +492,18 @@ SyslogIdentifier=%s
 
 [Install]
 WantedBy=multi-user.target
-`, cadvisorMarker, runtimeBin, DockerProxyServiceName, execCmd, runtimeBin, DockerProxyServiceName, runtimeBin, DockerProxyServiceName, runtimeBin, DockerProxyServiceName, DockerProxyServiceName)
+`, cadvisorMarker, dockerProxyStartTimeoutSec, runtimeBin, DockerProxyServiceName, execCmd, readinessScript, runtimeBin, DockerProxyServiceName, runtimeBin, DockerProxyServiceName, DockerProxyServiceName)
+}
+
+func escapeDoubleQuote(s string) string {
+	r := strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		`$`, `\$`,
+		"`", "\\`",
+		`'`, `'\''`,
+	)
+	return r.Replace(s)
 }
 
 // RenderCadvisorUnit renders the systemd service unit managing the pinned cAdvisor container.
@@ -493,13 +527,13 @@ Description=Server Monitoring cAdvisor Container Collector (%s)
 Documentation=%s
 %s
 %sWants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 TimeoutStartSec=120
 TimeoutStopSec=20
-StartLimitIntervalSec=60
-StartLimitBurst=5
 ExecStartPre=-%s rm -f %s
 ExecStart=%s
 ExecStop=%s stop -t 10 %s

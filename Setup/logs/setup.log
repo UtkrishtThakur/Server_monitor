@@ -1499,3 +1499,51 @@
 [2026-12-19 11:50:00] [DRY-RUN] [systemd] Would start monitoring services: server-monitoring-node-exporter.service, server-monitoring-docker-proxy.service, server-monitoring-cadvisor.service, server-monitoring-process-exporter.service, server-monitoring-prometheus.service
 [2026-12-19 11:50:00] [INFO] [dry-run] No host modifications performed
 [2026-12-19 11:50:00] [INFO] [setup] Setup exiting
+[2026-12-20 14:34:28] [INFO] [setup] Server Monitoring Setup v0.2.0 started (log file: Setup/logs/setup.log)
+[2026-12-20 14:34:28] [INFO] [setup] Execution mode: DRY RUN
+[2026-12-20 14:34:28] [INFO] [detector] Detecting Linux environment
+[2026-12-20 14:34:28] [INFO] [detector] Host detection completed
+[2026-12-20 14:34:28] [INFO] [detector] Hostname: sandbox
+[2026-12-20 14:34:28] [INFO] [detector] Operating system: linux
+[2026-12-20 14:34:28] [INFO] [detector] Distribution: Arch Linux (id=arch, version=rolling)
+[2026-12-20 14:34:28] [INFO] [detector] Architecture: amd64 (raw=x86_64)
+[2026-12-20 14:34:28] [INFO] [detector] Kernel: 6.18.67-1-lts
+[2026-12-20 14:34:28] [INFO] [detector] CPU cores: 16
+[2026-12-20 14:34:28] [INFO] [detector] Total RAM: 14.90 GiB
+[2026-12-20 14:34:28] [INFO] [detector] Init system: exe
+[2026-12-20 14:34:28] [INFO] [detector] cgroups version: v2
+[2026-12-20 14:34:28] [INFO] [detector] Container runtime: Docker (running)
+[2026-12-20 14:34:28] [INFO] [detector] Security policies: SELinux=disabled, AppArmor=disabled
+[2026-12-20 14:34:28] [INFO] [detector] ProcFS visibility: unprivileged process-exporter can enumerate processes; kernel restricts /proc/<pid>/io and fd metrics for processes owned by other users
+[2026-12-20 14:34:28] [INFO] [detector] Detected 21 relevant filesystem mount(s)
+[2026-12-20 14:34:28] [INFO] [cli] User selected Port Viewer (Active TCP/UDP ports)
+[2026-12-20 14:34:28] [INFO] [setup] Monitoring selection completed
+[2026-12-20 14:34:28] [INFO] [setup] Approved monitoring capabilities: Port Viewer (Active TCP/UDP ports)
+[2026-12-20 14:34:28] [INFO] [planner] Installation plan generated (status: blocked=false, components=2)
+[2026-12-20 14:34:28] [WARN] [dry-run] detected init system "exe" is not systemd; normal installation requires systemd
+[2026-12-20 14:34:28] [WARN] [dry-run] current user is non-root; normal installation requires root privileges (sudo)
+[2026-12-20 14:34:28] [WARN] [dry-run] unprivileged process-exporter can enumerate processes; kernel restricts /proc/<pid>/io and fd metrics for processes owned by other users
+[2026-12-20 14:34:28] [WARN] [dry-run] /proc mount not detected in /proc/mounts; verify procfs availability on target host
+[2026-12-20 14:34:28] [INFO] [dry-run] Pre-check port 127.0.0.1:9257 (Port Viewer): available
+[2026-12-20 14:34:28] [INFO] [dry-run] Pre-check port 127.0.0.1:9090 (Prometheus): available
+[2026-12-20 14:34:28] [INFO] [dry-run] Pre-check disk /opt/server-monitoring: 7.45 GiB available
+[2026-12-20 14:34:28] [INFO] [dry-run] Pre-check disk /var/lib/server-monitoring: 26.16 GiB available
+[2026-12-20 14:34:28] [DRY-RUN] [dry-run] Would create directories: /opt/server-monitoring (root:root 0755), /opt/server-monitoring/bin (root:root 0755), /etc/server-monitoring (root:root 0755), /etc/server-monitoring/prometheus (root:root 0755), /var/lib/server-monitoring (root:root 0755), /var/lib/server-monitoring/prometheus (prometheus:prometheus 0750), /var/log/server-monitoring (root:root 0750)
+[2026-12-20 14:34:28] [DRY-RUN] [dry-run] Would create unprivileged service accounts: port-viewer, prometheus
+[2026-12-20 14:34:28] [DRY-RUN] [port_viewer] Would install prebuilt binaries (root:root 0755): /opt/server-monitoring/bin/port-viewer
+[2026-12-20 14:34:28] [DRY-RUN] [port_viewer] Authoritative config for Port Viewer is systemd unit (root:root 0644): /etc/systemd/system/server-monitoring-port-viewer.service
+[2026-12-20 14:34:28] [DRY-RUN] [port_viewer] Would configure ExecStart: /opt/server-monitoring/bin/port-viewer --listen=127.0.0.1:9257
+[2026-12-20 14:34:28] [DRY-RUN] [port_viewer] Would apply security settings: AmbientCapabilities=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE; CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE; NoNewPrivileges=true; ProtectSystem=strict; ProtectHome=true; PrivateTmp=true
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would download Prometheus v3.13.6 LTS (linux/amd64) from https://github.com/prometheus/prometheus/releases/download/v3.13.6/prometheus-3.13.6.linux-amd64.tar.gz
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would verify SHA256 checksum from https://github.com/prometheus/prometheus/releases/download/v3.13.6/sha256sums.txt
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would install binaries (root:root 0755): /opt/server-monitoring/bin/prometheus, /opt/server-monitoring/bin/promtool
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would configure Prometheus (root:root 0644): /etc/server-monitoring/prometheus/prometheus.yml
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would configure retention: 15d (--storage.tsdb.retention.time=15d)
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would configure ExecStart: /opt/server-monitoring/bin/prometheus --config.file=/etc/server-monitoring/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/server-monitoring/prometheus --storage.tsdb.retention.time=15d --web.listen-address=127.0.0.1:9090
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would apply security settings: NoNewPrivileges=true; ProtectSystem=strict; ReadWritePaths=/var/lib/server-monitoring/prometheus; ProtectHome=read-only; PrivateTmp=true
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would configure scrape job "prometheus" (host=sandbox, exporter=prometheus) -> 127.0.0.1:9090
+[2026-12-20 14:34:28] [DRY-RUN] [prometheus] Would configure scrape job "port-viewer" (host=sandbox, exporter=port_viewer) -> 127.0.0.1:9257
+[2026-12-20 14:34:28] [DRY-RUN] [systemd] Would create and enable systemd services at boot (journald logging): /etc/systemd/system/server-monitoring-port-viewer.service, /etc/systemd/system/server-monitoring-prometheus.service
+[2026-12-20 14:34:28] [DRY-RUN] [systemd] Would start monitoring services: server-monitoring-port-viewer.service, server-monitoring-prometheus.service
+[2026-12-20 14:34:28] [INFO] [dry-run] No host modifications performed
+[2026-12-20 14:34:28] [INFO] [setup] Setup exiting

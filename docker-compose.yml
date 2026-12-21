@@ -1,0 +1,189 @@
+services:
+  prometheus:
+    image: prom/prometheus:${PROMETHEUS_VERSION:-v3.13.7}
+    container_name: server-monitoring-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+      - "--web.listen-address=0.0.0.0:9090"
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    networks:
+      - server-monitoring-net
+
+  node-exporter:
+    image: prom/node-exporter:${NODE_EXPORTER_VERSION:-v1.13.1}
+    container_name: server-monitoring-node-exporter
+    restart: unless-stopped
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/rootfs"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
+    ports:
+      - "127.0.0.1:${NODE_EXPORTER_PORT:-9100}:9100"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    networks:
+      - server-monitoring-net
+
+  process-exporter:
+    image: ncabatoff/process-exporter:${PROCESS_EXPORTER_VERSION:-0.8.7}
+    container_name: server-monitoring-process-exporter
+    restart: unless-stopped
+    command:
+      - "--procfs=/host/proc"
+      - "--config.path=/config/process-exporter.yml"
+      - "--web.listen-address=0.0.0.0:9256"
+    ports:
+      - "127.0.0.1:${PROCESS_EXPORTER_PORT:-9256}:9256"
+    volumes:
+      - /proc:/host/proc:ro
+      - ./deploy/process-exporter.yml:/config/process-exporter.yml:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    networks:
+      - server-monitoring-net
+
+  port-viewer:
+    build:
+      context: ./Port_Viewer
+      dockerfile: Dockerfile.runtime
+    container_name: server-monitoring-port-viewer
+    restart: unless-stopped
+    # Runs with uid 0 inside a cap_drop: [ALL] + read_only container so the kernel
+    # keeps ONLY DAC_READ_SEARCH and SYS_PTRACE in the effective/permitted sets.
+    # (Distroless nonroot drops added caps unless file caps are applied.)
+    user: "0:0"
+    network_mode: host
+    pid: host
+    command:
+      - "--listen=0.0.0.0:${PORT_VIEWER_PORT:-9257}"
+      - "--interval=2s"
+      - "--proc-root=/proc"
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_READ_SEARCH
+      - SYS_PTRACE
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+
+  api:
+    build:
+      context: .
+      dockerfile: API/Dockerfile.runtime
+    container_name: server-monitoring-api
+    restart: unless-stopped
+    user: "${API_UID:-1000}:${API_GID:-1000}"
+    group_add:
+      - "${JOURNAL_GID:-101}"
+    depends_on:
+      - prometheus
+    command:
+      - "--listen=0.0.0.0:8081"
+      - "--prometheus-url=http://prometheus:9090"
+      - "--auth-file=/etc/server-monitoring/auth.json"
+      - "--secure-cookie=${SECURE_COOKIE:-false}"
+    ports:
+      - "127.0.0.1:${API_PORT:-8081}:8081"
+    volumes:
+      - ${AUTH_FILE:-./deploy/auth.json}:/etc/server-monitoring/auth.json:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    networks:
+      - server-monitoring-net
+
+  docker-proxy:
+    profiles: ["cadvisor"]
+    image: ${DOCKER_PROXY_IMAGE:-gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab}
+    container_name: server-monitoring-docker-proxy
+    restart: unless-stopped
+    group_add:
+      - "${DOCKER_GID:-999}"
+    command:
+      - "/usr/local/bin/docker-proxy"
+      - "--listen=:2375"
+      - "--socket=/var/run/docker.sock"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./Setup/bin/docker-proxy:/usr/local/bin/docker-proxy:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    networks:
+      - server-monitoring-cadvisor-net
+
+  cadvisor:
+    profiles: ["cadvisor"]
+    image: ${CADVISOR_IMAGE:-ghcr.io/google/cadvisor:v0.56.2@sha256:5534ae91cbf3428998d60428d107cfdd97272d80658534ac6e54d8ce3b0c4d72}
+    container_name: server-monitoring-cadvisor
+    restart: unless-stopped
+    depends_on:
+      - docker-proxy
+    command:
+      - "-docker=tcp://docker-proxy:2375"
+    ports:
+      - "127.0.0.1:${CADVISOR_PORT:-8080}:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /sys:/sys:ro
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      - /var/lib/docker:/var/lib/docker:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    networks:
+      - server-monitoring-cadvisor-net
+      - server-monitoring-net
+
+networks:
+  server-monitoring-net:
+    name: server-monitoring-net
+    driver: bridge
+  server-monitoring-cadvisor-net:
+    name: server-monitoring-cadvisor-net
+    driver: bridge
+    internal: true
+
+volumes:
+  prometheus_data:

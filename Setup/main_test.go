@@ -35,6 +35,14 @@ func TestParseArgsModesAndErrors(t *testing.T) {
 		t.Fatalf("expected ModeDryRun, got %v", cfg.Mode)
 	}
 
+	cfg, err = parseArgs([]string{"--dry-run", "--port-viewer-port", "19257"}, &buf)
+	if err != nil {
+		t.Fatalf("--dry-run --port-viewer-port failed: %v", err)
+	}
+	if cfg.Mode != loader.ModeDryRun || cfg.Ports.PortViewerPort != 19257 {
+		t.Fatalf("unexpected port-viewer config: %+v", cfg)
+	}
+
 	buf.Reset()
 	cfg, err = parseArgs([]string{"--help"}, &buf)
 	if err != nil {
@@ -43,7 +51,7 @@ func TestParseArgsModesAndErrors(t *testing.T) {
 	if !cfg.ShowHelp {
 		t.Fatal("expected ShowHelp=true")
 	}
-	for _, want := range []string{"--detect-only", "--dry-run", "Normal mode"} {
+	for _, want := range []string{"--detect-only", "--dry-run", "--port-viewer-port", "Normal mode"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("help output missing %q", want)
 		}

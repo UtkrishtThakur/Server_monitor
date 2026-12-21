@@ -113,9 +113,25 @@ func TestLiveDockerProxyAndCadvisorIntegration(t *testing.T) {
 		"/usr/local/bin/docker-proxy", "--listen=:2375", "--socket=/var/run/docker.sock")
 	run(proxyArgs...)
 
-	// 4. Verify proxy healthz and write rejection inside the internal network.
-	time.Sleep(2 * time.Second)
-	run("exec", proxyName, "/usr/local/bin/docker-proxy", "--healthcheck")
+	// 4. Verify Distroless container stays running, has no /bin/sh, and direct docker exec --healthcheck succeeds.
+	var ready bool
+	for i := 0; i < 15; i++ {
+		stateOut := strings.TrimSpace(run("inspect", "-f", "{{.State.Status}}", proxyName))
+		if stateOut != "running" {
+			t.Fatalf("proxy container entered unexpected state %q", stateOut)
+		}
+		if err := exec.CommandContext(ctx, dockerBin, "exec", proxyName, "/usr/local/bin/docker-proxy", "--healthcheck").Run(); err == nil {
+			ready = true
+			break
+		}
+		time.Sleep(1 * time.Second)
+	}
+	if !ready {
+		t.Fatalf("proxy did not become ready via direct docker exec --healthcheck")
+	}
+	if err := exec.CommandContext(ctx, dockerBin, "exec", proxyName, "/bin/sh", "-c", "exit 0").Run(); err == nil {
+		t.Fatalf("expected /bin/sh to be absent inside Distroless proxy container")
+	}
 
 	// 5. Start cAdvisor restricted (no direct Docker socket mount, no --privileged).
 	cadArgs := []string{
@@ -127,7 +143,6 @@ func TestLiveDockerProxyAndCadvisorIntegration(t *testing.T) {
 		"--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
 		"-p", "127.0.0.1:18089:8080",
 		"-v", "/:/rootfs:ro",
-		"-v", "/var/run:/var/run:ro",
 		"-v", "/sys:/sys:ro",
 		"-v", "/var/lib/docker/:/var/lib/docker:ro",
 		Versions.Cadvisor.ImageRef,

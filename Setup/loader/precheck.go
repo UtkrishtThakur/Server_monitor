@@ -136,6 +136,9 @@ func runPreInstallChecksWithEnv(sysInfo *detector.SystemInfo, req PlanRequest, o
 	if req.EnableProcessExporter {
 		checkPort(Versions.ProcessExporter)
 	}
+	if req.EnablePortViewer {
+		checkPort(Versions.PortViewer)
+	}
 	if req.EnablePrometheus {
 		checkPort(Versions.Prometheus)
 	}
@@ -194,6 +197,31 @@ func runPreInstallChecksWithEnv(sysInfo *detector.SystemInfo, req PlanRequest, o
 				report.Warnings = append(report.Warnings, sysInfo.ProcFS.Notes)
 			}
 			if !sysInfo.ProcFS.Mounted {
+				report.Warnings = append(report.Warnings, "/proc mount not detected in /proc/mounts; verify procfs availability on target host")
+			}
+		}
+	}
+
+	if req.EnablePortViewer {
+		rel := Versions.PortViewer
+		pvBin := filepath.Join(paths.BinDir(), "port-viewer")
+		report.Artifacts = append(report.Artifacts, inspectBinary("Port Viewer binary", pvBin, rel.Version, env))
+
+		pvUnit := filepath.Join(paths.SystemdDir, rel.ServiceName+".service")
+		report.Artifacts = append(report.Artifacts, inspectManagedUnit(rel.ServiceName+".service", pvUnit, portViewerMarker, env))
+		appendIfNonEmpty(&report.Conflicts, checkExternalServiceCollision("port-viewer.service", env, paths.SystemdDir))
+
+		if sysInfo != nil {
+			if report.ProcNotes == "" {
+				report.ProcNotes = sysInfo.ProcFS.Notes
+			}
+			if sysInfo.ProcFS.HidePID != "" && sysInfo.ProcFS.HidePID != "0" && sysInfo.ProcFS.HidePID != "off" {
+				report.Warnings = append(report.Warnings,
+					fmt.Sprintf("Port Viewer: /proc hidepid=%s detected; cross-user process attribution may be limited without appropriate capabilities or hidepid group", sysInfo.ProcFS.HidePID))
+			} else if sysInfo.ProcFS.Notes != "" && !req.EnableProcessExporter {
+				report.Warnings = append(report.Warnings, sysInfo.ProcFS.Notes)
+			}
+			if !sysInfo.ProcFS.Mounted && !req.EnableProcessExporter {
 				report.Warnings = append(report.Warnings, "/proc mount not detected in /proc/mounts; verify procfs availability on target host")
 			}
 		}

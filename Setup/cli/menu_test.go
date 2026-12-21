@@ -198,8 +198,22 @@ func TestMenuExitAndSelectAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !selAll.CPU || !selAll.Memory || !selAll.Disk || !selAll.Network || !selAll.Container || !selAll.Process {
+	if !selAll.CPU || !selAll.Memory || !selAll.Disk || !selAll.Network || !selAll.Container || !selAll.Process || !selAll.PortViewer {
 		t.Fatalf("expected all flags true on Select All, got %+v", selAll)
+	}
+
+	inputPV := strings.NewReader("9 8\n")
+	out.Reset()
+	menuPV := NewMenu(inputPV, &out, nil)
+	selPV, err := menuPV.PromptSelections(sampleSystemInfo())
+	if err != nil {
+		t.Fatalf("unexpected error toggling Port Viewer: %v", err)
+	}
+	if !selPV.PortViewer || !selPV.HasApprovedComponents() || !selPV.NeedsPrometheus() {
+		t.Fatalf("expected PortViewer=true and approved, got %+v", selPV)
+	}
+	if !selPV.ToPlanRequest(sampleSystemInfo()).EnablePortViewer {
+		t.Fatalf("expected EnablePortViewer=true in PlanRequest")
 	}
 }
 

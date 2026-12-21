@@ -43,6 +43,7 @@ type PlanRequest struct {
 	EnableCadvisor        bool
 	CadvisorProfile       CadvisorProfile
 	EnableProcessExporter bool
+	EnablePortViewer      bool
 	EnablePrometheus      bool
 	SupportedFeatures     []string
 	UnsupportedFeatures   []string
@@ -106,6 +107,7 @@ type planExecutor struct {
 	installDockerProxy    func(context.Context, *detector.SystemInfo, InstallOptions, *logging.Logger) (ComponentStatus, error)
 	installCadvisor       func(context.Context, *detector.SystemInfo, InstallOptions, *logging.Logger) (ComponentStatus, error)
 	installProcessExp     func(context.Context, *detector.SystemInfo, InstallOptions, *logging.Logger) (ComponentStatus, error)
+	installPortViewer     func(context.Context, *detector.SystemInfo, InstallOptions, string, *logging.Logger) (ComponentStatus, error)
 	installPrometheus     func(context.Context, *detector.SystemInfo, []ScrapeTarget, InstallOptions, *logging.Logger) (ComponentStatus, error)
 	inspectJournaldStatus func([]string, *logging.Logger, io.Writer)
 }
@@ -120,6 +122,7 @@ func defaultPlanExecutor() planExecutor {
 		installDockerProxy:    InstallDockerProxy,
 		installCadvisor:       InstallCadvisor,
 		installProcessExp:     InstallProcessExporter,
+		installPortViewer:     InstallPortViewer,
 		installPrometheus:     InstallPrometheus,
 		inspectJournaldStatus: InspectServiceJournalLogs,
 	}
@@ -138,7 +141,7 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 	if sysInfo.OS != "linux" {
 		return nil, fmt.Errorf("unsupported operating system %q (Linux required)", sysInfo.OS)
 	}
-	if !req.EnableNodeExporter && !req.EnableCadvisor && !req.EnableProcessExporter && !req.EnablePrometheus {
+	if !req.EnableNodeExporter && !req.EnableCadvisor && !req.EnableProcessExporter && !req.EnablePortViewer && !req.EnablePrometheus {
 		return nil, errors.New("at least one supported monitoring component must be selected")
 	}
 
@@ -174,7 +177,7 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 
 	// If explicit port overrides or auto-allocation are active, replace the default port check
 	// entries/conflicts produced by runPreInstallChecksWithEnv with the centralized PortPlan results.
-	if opts.Ports.AutoAllocate || opts.Ports.NodeExporterPort != 0 || opts.Ports.PrometheusPort != 0 || opts.Ports.CadvisorPort != 0 || opts.Ports.ProcessExporterPort != 0 {
+	if opts.Ports.AutoAllocate || opts.Ports.NodeExporterPort != 0 || opts.Ports.PrometheusPort != 0 || opts.Ports.CadvisorPort != 0 || opts.Ports.ProcessExporterPort != 0 || opts.Ports.PortViewerPort != 0 {
 		var filteredConflicts []string
 		for _, c := range precheck.Conflicts {
 			if strings.HasPrefix(c, "port ") {
@@ -306,7 +309,7 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 					"GET/HEAD allowlist only (POST/PUT/PATCH/DELETE rejected 405; unapproved paths 403); Config.Env/Cmd/Entrypoint/Labels/Binds/Mounts redacted",
 				},
 				ListenAddr: "internal:" + DockerProxyServiceName + ":2375",
-				HealthURL:  "http://127.0.0.1:2375/healthz (container healthcheck + ExecStartPost readiness wait)",
+				HealthURL:  "http://127.0.0.1:2375/healthz (ExecStartPost docker exec readiness check)",
 				Purpose:    "Restricted read-only Docker API proxy for cAdvisor",
 			})
 		}
@@ -363,6 +366,32 @@ func buildInstallPlanWithPrecheckEnv(sysInfo *detector.SystemInfo, req PlanReque
 			ListenAddr:       peAddr,
 			HealthURL:        "http://" + peAddr + "/metrics",
 			Purpose:          "Process Monitoring (CPU, memory, threads grouped by executable)",
+		})
+	}
+
+	if req.EnablePortViewer {
+		rel := Versions.PortViewer
+		addAccount(rel.ServiceAccount)
+		pvAddr := portPlan.PortViewer.Address
+		if pvAddr == "" {
+			pvAddr = rel.ListenAddr
+		}
+		plan.Components = append(plan.Components, ComponentPlan{
+			Name:             rel.Name,
+			Version:          rel.Label,
+			TargetArch:       "linux/" + targetArch,
+			InstallMethod:    "prebuilt Go binary (from Port_Viewer/bin, no host Go required)",
+			UpstreamSource:   rel.UpstreamSource,
+			Binaries:         []string{filepath.Join(paths.BinDir(), "port-viewer")},
+			ServiceUnitPath:  filepath.Join(paths.SystemdDir, rel.ServiceName+".service"),
+			ServiceName:      rel.ServiceName + ".service",
+			ServiceAccount:   rel.ServiceAccount,
+			EnabledAtBoot:    true,
+			ExecCommand:      PortViewerExecCommand(paths, pvAddr),
+			SecuritySettings: PortViewerSecuritySettings(),
+			ListenAddr:       pvAddr,
+			HealthURL:        "http://" + pvAddr + "/healthz, http://" + pvAddr + "/metrics",
+			Purpose:          "Active TCP listening & UDP bound port discovery with process attribution",
 		})
 	}
 
@@ -521,80 +550,88 @@ func executePlanWithRunner(ctx context.Context, plan *InstallPlan, mode Executio
 					cfgBackups = append(cfgBackups, bk)
 				}
 			}
-			trackComponentArtifacts := func(st ComponentStatus) {
-				if !st.AlreadyExists {
-					if unitBackup.Path != "" && (unitBackup.Existed || fileExists(unitBackup.Path)) {
-						rb.RecordUnitFile(unitBackup)
+
+			recordPreInstallRollback := func(compName, serviceName string) {
+				if unitBackup.Path != "" {
+					rb.RecordUnitFile(unitBackup)
+				}
+				for _, bk := range binBackups {
+					if bk.Path != "" {
+						rb.RecordFile(bk)
 					}
-					for _, bk := range binBackups {
-						if bk.Path != "" && (bk.Existed || fileExists(bk.Path)) {
-							rb.RecordFile(bk)
-						}
+				}
+				for _, bk := range cfgBackups {
+					if bk.Path != "" {
+						rb.RecordFile(bk)
 					}
-					for _, bk := range cfgBackups {
-						if bk.Path != "" && (bk.Existed || fileExists(bk.Path)) {
-							rb.RecordFile(bk)
-						}
-					}
-					if st.ServiceName != "" {
-						unit := st.ServiceName + ".service"
-						rb.RecordServiceEnabled(unit, false)
-						rb.RecordServiceStarted(unit, false)
-					}
+				}
+				if serviceName != "" {
+					alreadyPresent := unitBackup.Existed
+					rb.RecordServiceEnabled(serviceName, alreadyPresent)
+					rb.RecordServiceStarted(serviceName, alreadyPresent)
+				}
+				if compName == "Docker API Proxy" && !unitBackup.Existed {
+					rb.RecordDockerContainer(DockerProxyServiceName, false)
+					rb.RecordDockerNetwork(CadvisorInternalNetwork, false)
+				}
+				if compName == Versions.Cadvisor.Name && !unitBackup.Existed {
+					rb.RecordDockerContainer(Versions.Cadvisor.ServiceName, false)
 				}
 			}
 
 			switch comp.Name {
 			case Versions.NodeExporter.Name:
+				recordPreInstallRollback(comp.Name, comp.ServiceName)
 				st, err := runner.installNodeExporter(ctx, plan.System, opts, logger)
 				if err != nil {
 					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install Node Exporter: %w", err)
 				}
-				trackComponentArtifacts(st)
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			case "Docker API Proxy":
+				recordPreInstallRollback(comp.Name, comp.ServiceName)
 				st, err := runner.installDockerProxy(ctx, plan.System, opts, logger)
 				if err != nil {
 					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install Docker API Proxy: %w", err)
 				}
-				trackComponentArtifacts(st)
-				if !st.AlreadyExists {
-					rb.RecordDockerContainer(DockerProxyServiceName, false)
-					rb.RecordDockerNetwork(CadvisorInternalNetwork, false)
-				}
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			case Versions.Cadvisor.Name:
+				recordPreInstallRollback(comp.Name, comp.ServiceName)
 				st, err := runner.installCadvisor(ctx, plan.System, opts, logger)
 				if err != nil {
 					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install cAdvisor: %w", err)
 				}
-				trackComponentArtifacts(st)
-				if !st.AlreadyExists {
-					rb.RecordDockerContainer(Versions.Cadvisor.ServiceName, false)
-				}
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			case Versions.ProcessExporter.Name:
+				recordPreInstallRollback(comp.Name, comp.ServiceName)
 				st, err := runner.installProcessExp(ctx, plan.System, opts, logger)
 				if err != nil {
 					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install Process Exporter: %w", err)
 				}
-				trackComponentArtifacts(st)
+				statuses = append(statuses, st)
+				serviceNames = append(serviceNames, st.ServiceName+".service")
+			case Versions.PortViewer.Name:
+				recordPreInstallRollback(comp.Name, comp.ServiceName)
+				st, err := runner.installPortViewer(ctx, plan.System, opts, comp.ListenAddr, logger)
+				if err != nil {
+					rb.Rollback(ctx, logger)
+					return nil, fmt.Errorf("install Port Viewer: %w", err)
+				}
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			case Versions.Prometheus.Name:
+				recordPreInstallRollback(comp.Name, comp.ServiceName)
 				st, err := runner.installPrometheus(ctx, plan.System, plan.ScrapeTargets, opts, logger)
 				if err != nil {
 					rb.Rollback(ctx, logger)
 					return nil, fmt.Errorf("install Prometheus: %w", err)
 				}
-				trackComponentArtifacts(st)
 				statuses = append(statuses, st)
 				serviceNames = append(serviceNames, st.ServiceName+".service")
 			default:
@@ -663,10 +700,12 @@ func renderDryRunPlan(plan *InstallPlan, out io.Writer, logger *logging.Logger) 
 			} else {
 				compLog.DryRun("Cannot pull pinned image %s (%s): container runtime unavailable", c.ImageRef, c.Version)
 			}
-		} else {
+		} else if c.ArchiveURL != "" {
 			compLog.DryRun("Would download %s %s (%s) from %s", c.Name, c.Version, c.TargetArch, c.ArchiveURL)
 			compLog.DryRun("Would verify SHA256 checksum from %s", c.ChecksumsURL)
 			compLog.DryRun("Would install binaries (root:root 0755): %s", strings.Join(c.Binaries, ", "))
+		} else if len(c.Binaries) > 0 {
+			compLog.DryRun("Would install prebuilt binaries (root:root 0755): %s", strings.Join(c.Binaries, ", "))
 		}
 		if len(c.ConfigFiles) > 0 {
 			compLog.DryRun("Would configure %s (root:root 0644): %s", c.Name, strings.Join(c.ConfigFiles, ", "))
@@ -708,6 +747,8 @@ func componentLogName(name string) string {
 		return "cadvisor"
 	case Versions.ProcessExporter.Name:
 		return "process_exporter"
+	case Versions.PortViewer.Name:
+		return "port_viewer"
 	case Versions.Prometheus.Name:
 		return "prometheus"
 	default:

@@ -1,0 +1,12 @@
+# Secrets and local environment overrides
+.env
+deploy/auth.json
+deploy/auth.json.tmp
+
+# Frontend build artifacts & deps
+Web/node_modules/
+Web/dist/
+
+# Backups / temporary files
+*.bak.*
+*.tmp

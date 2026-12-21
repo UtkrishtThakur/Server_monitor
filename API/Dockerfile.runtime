@@ -1,0 +1,28 @@
+# Multi-stage runtime image: builds Web/ (React + Vite) and embeds dist/ into the static Go API binary.
+# Build context must be the repository root (.) so both Web/ and API/ are available.
+FROM node:20-alpine AS web-builder
+WORKDIR /web
+COPY Web/package.json ./
+RUN npm install --no-audit --no-fund
+COPY Web/ ./
+RUN npm run build
+
+FROM golang:1.23.6-bookworm AS go-builder
+ENV CGO_ENABLED=0 \
+    GO111MODULE=on
+WORKDIR /src
+COPY API/go.mod API/go.sum ./
+RUN go mod download
+COPY API/ ./
+COPY --from=web-builder /web/dist ./internal/server/dist
+RUN go build -trimpath -ldflags="-s -w" -o /out/server-monitoring-api ./cmd/server-monitoring-api
+
+FROM debian:bookworm-slim
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends systemd ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=go-builder /out/server-monitoring-api /usr/local/bin/server-monitoring-api
+USER 1001:1001
+EXPOSE 8081
+ENTRYPOINT ["/usr/local/bin/server-monitoring-api"]
+CMD ["--listen=0.0.0.0:8081", "--prometheus-url=http://prometheus:9090", "--auth-file=/etc/server-monitoring/auth.json"]

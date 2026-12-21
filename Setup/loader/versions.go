@@ -24,6 +24,7 @@ type StackVersions struct {
 	NodeExporter    ComponentRelease
 	Cadvisor        ComponentRelease
 	ProcessExporter ComponentRelease
+	PortViewer      ComponentRelease
 	Prometheus      ComponentRelease
 	RetentionTime   string
 }
@@ -66,6 +67,17 @@ var Versions = StackVersions{
 		Port:           9256,
 		ServiceAccount: "process-exporter",
 		ServiceName:    "server-monitoring-process-exporter",
+	},
+	PortViewer: ComponentRelease{
+		Name:           "Port Viewer",
+		Version:        "0.1.0",
+		Label:          "v0.1.0",
+		IsLTS:          false,
+		UpstreamSource: "local:Port_Viewer",
+		ListenAddr:     "127.0.0.1:9257",
+		Port:           9257,
+		ServiceAccount: "port-viewer",
+		ServiceName:    "server-monitoring-port-viewer",
 	},
 	Prometheus: ComponentRelease{
 		Name:           "Prometheus",

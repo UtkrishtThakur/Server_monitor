@@ -1,0 +1,11 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #F8F7F4;
+    color: #161616;
+    font-feature-settings: "tnum" on, "lnum" on;
+  }
+}
