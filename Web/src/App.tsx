@@ -128,24 +128,29 @@ export default function App() {
   }, [apiFetch])
 
   const loadRangeMetrics = useCallback(async () => {
-    try {
-      const presets: MetricCard['preset'][] = ['cpu', 'memory', 'disk', 'network', 'processes']
-      const results = await Promise.all(
-        presets.map(async (preset) => {
-          const r = await apiFetch(`/api/v1/metrics/range?q=${preset}&window=${timeWindow}`)
-          if (!r.ok) return { preset, series: [] as RangeSeries[] }
-          const data = (await r.json()) as { series: RangeSeries[] }
-          return { preset, series: data.series ?? [] }
-        }),
-      )
+    const presets: MetricCard['preset'][] = ['cpu', 'memory', 'disk', 'network', 'processes']
+    const settled = await Promise.allSettled(
+      presets.map(async (preset) => {
+        const r = await apiFetch(`/api/v1/metrics/range?q=${preset}&window=${timeWindow}`)
+        if (!r.ok) {
+          throw new Error(`${preset} HTTP ${r.status}`)
+        }
+        const data = (await r.json()) as { series?: RangeSeries[] }
+        return { preset, series: Array.isArray(data.series) ? data.series : [] }
+      }),
+    )
+    const succeeded = new Map<MetricCard['preset'], RangeSeries[]>()
+    for (const item of settled) {
+      if (item.status === 'fulfilled') {
+        succeeded.set(item.value.preset, item.value.series)
+      }
+    }
+    if (succeeded.size > 0) {
       setMetrics((prev) =>
-        prev.map((card) => {
-          const found = results.find((m) => m.preset === card.preset)
-          return found ? { ...card, series: found.series } : card
-        }),
+        prev.map((card) =>
+          succeeded.has(card.preset) ? { ...card, series: succeeded.get(card.preset)! } : card,
+        ),
       )
-    } catch {
-      // 401 switches to Login Gate
     }
   }, [apiFetch, timeWindow])
 
