@@ -9,6 +9,7 @@ export interface FSNode {
   mtime: number
   hasChildren: boolean
   children?: FSNode[]
+  loaded?: boolean
 }
 
 export interface FSPartition {
@@ -34,6 +35,12 @@ interface FilesTabProps {
   apiFetch: (url: string, init?: RequestInit) => Promise<Response>
 }
 
+function normalizePath(p: string): string {
+  if (!p || p === '/') return '/'
+  const cleaned = p.replace(/\/+$/, '')
+  return cleaned === '' ? '/' : cleaned
+}
+
 function formatBytes(b: number): string {
   if (!Number.isFinite(b) || b <= 0) return '0 B'
   if (b >= 1024 ** 4) return `${(b / 1024 ** 4).toFixed(2)} TiB`
@@ -54,6 +61,7 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
   const [tree, setTree] = useState<FSNode | null>(null)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ '/': true })
   const [loadingPaths, setLoadingPaths] = useState<Record<string, boolean>>({})
+  const [nodeErrors, setNodeErrors] = useState<Record<string, string>>({})
   const [sortBy, setSortBy] = useState<'name' | 'size'>('name')
   const [filter, setFilter] = useState('')
   const [statusMsg, setStatusMsg] = useState('')
@@ -61,11 +69,13 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
 
   const loadSummaryAndTree = useCallback(
     async (targetPath: string) => {
+      const norm = normalizePath(targetPath)
       setStatusMsg('')
+      setNodeErrors({})
       try {
         const [sumRes, treeRes] = await Promise.all([
           apiFetch('/api/v1/fs/summary'),
-          apiFetch(`/api/v1/fs/tree?path=${encodeURIComponent(targetPath)}&depth=3`),
+          apiFetch(`/api/v1/fs/tree?path=${encodeURIComponent(norm)}&depth=3`),
         ])
         if (sumRes.ok) {
           setSummary((await sumRes.json()) as FSSummary)
@@ -77,7 +87,7 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
         if (treeRes.ok) {
           const data = (await treeRes.json()) as FSNode
           setTree(data)
-          setExpanded({ [data.path]: true })
+          setExpanded({ [normalizePath(data.path)]: true })
         }
       } catch {
         setStatusMsg('Unable to reach filesystem mapper API.')
@@ -91,10 +101,10 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
   }, [loadSummaryAndTree, rootPath])
 
   const attachChildren = (node: FSNode, targetPath: string, children: FSNode[]): FSNode => {
-    if (node.path === targetPath) {
-      return { ...node, children }
+    if (normalizePath(node.path) === targetPath) {
+      return { ...node, children, loaded: true, hasChildren: children.length > 0 }
     }
-    if (!node.children) return node
+    if (!node.children || node.children.length === 0) return node
     return {
       ...node,
       children: node.children.map((c) => attachChildren(c, targetPath, children)),
@@ -103,19 +113,41 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
 
   const toggleNode = async (node: FSNode) => {
     if (node.type !== 'dir') return
-    const nextOpen = !expanded[node.path]
-    setExpanded((prev) => ({ ...prev, [node.path]: nextOpen }))
-    if (nextOpen && node.hasChildren && (!node.children || node.children.length === 0)) {
-      setLoadingPaths((prev) => ({ ...prev, [node.path]: true }))
-      try {
-        const r = await apiFetch(`/api/v1/fs/children?path=${encodeURIComponent(node.path)}`)
-        if (r.ok) {
-          const payload = (await r.json()) as { children?: FSNode[] }
-          setTree((prev) => (prev ? attachChildren(prev, node.path, payload.children ?? []) : prev))
-        }
-      } finally {
-        setLoadingPaths((prev) => ({ ...prev, [node.path]: false }))
+    const key = normalizePath(node.path)
+    if (loadingPaths[key]) return
+
+    const nextOpen = !expanded[key]
+    setExpanded((prev) => ({ ...prev, [key]: nextOpen }))
+
+    const needsFetch =
+      nextOpen && node.hasChildren && !node.loaded && (!node.children || node.children.length === 0)
+
+    if (!needsFetch) return
+
+    setLoadingPaths((prev) => ({ ...prev, [key]: true }))
+    setNodeErrors((prev) => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+
+    try {
+      const r = await apiFetch(`/api/v1/fs/children?path=${encodeURIComponent(key)}`)
+      if (!r.ok) {
+        setNodeErrors((prev) => ({ ...prev, [key]: `HTTP ${r.status}` }))
+        return
       }
+      const payload = (await r.json()) as { children?: FSNode[] }
+      const children = Array.isArray(payload.children) ? payload.children : []
+      setTree((prev) => (prev ? attachChildren(prev, key, children) : prev))
+    } catch {
+      setNodeErrors((prev) => ({ ...prev, [key]: 'Failed to load children' }))
+    } finally {
+      setLoadingPaths((prev) => {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
     }
   }
 
@@ -125,7 +157,7 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
     try {
       const r = await apiFetch('/api/v1/fs/rescan', { method: 'POST' })
       if (r.status === 202) {
-        setStatusMsg('Background rescan started. Refreshing summary shortly…')
+        setStatusMsg('Background rescan started. Click a partition or refresh shortly.')
       } else if (r.status === 409) {
         setStatusMsg('A filesystem scan is already running.')
       } else {
@@ -137,14 +169,17 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
   }
 
   const breadcrumbs = useMemo(() => {
-    if (rootPath === '/') return ['/']
-    const segs = rootPath.split('/').filter(Boolean)
+    const norm = normalizePath(rootPath)
+    if (norm === '/') return ['/']
+    const segs = norm.split('/').filter(Boolean)
     return ['/', ...segs.map((_, i) => '/' + segs.slice(0, i + 1).join('/'))]
   }, [rootPath])
 
   const sortNodes = (nodes: FSNode[]) => {
     const q = filter.trim().toLowerCase()
-    const filtered = q ? nodes.filter((n) => n.name.toLowerCase().includes(q) || n.path.toLowerCase().includes(q)) : nodes
+    const filtered = q
+      ? nodes.filter((n) => n.name.toLowerCase().includes(q) || n.path.toLowerCase().includes(q))
+      : nodes
     return [...filtered].sort((a, b) => {
       if (a.type !== b.type) {
         if (a.type === 'dir') return -1
@@ -156,34 +191,91 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
   }
 
   const renderNode = (node: FSNode, depth: number) => {
+    const key = normalizePath(node.path)
     const isDir = node.type === 'dir'
-    const isOpen = Boolean(expanded[node.path])
-    const isLoading = Boolean(loadingPaths[node.path])
-    const icon = isDir ? (isOpen ? '▾' : '▸') : node.type === 'symlink' ? '↗' : '·'
+    const isOpen = Boolean(expanded[key])
+    const isLoading = Boolean(loadingPaths[key])
+    const errMsg = nodeErrors[key]
+    const hasKids = Boolean(node.children && node.children.length > 0)
+
+    const typeColor =
+      node.type === 'dir'
+        ? 'text-[#F59E0B]'
+        : node.type === 'symlink'
+          ? 'text-[#A78BFA]'
+          : 'text-[#64748B]'
+
     return (
-      <div key={node.path}>
+      <div key={key} className="tree-reveal">
         <div
           onClick={() => isDir && void toggleNode(node)}
-          className={`flex items-center justify-between gap-4 px-4 py-1.5 text-sm border-b border-[#EFECE6] ${
-            isDir ? 'cursor-pointer hover:bg-[#F8F7F4]' : ''
+          className={`relative flex items-center justify-between gap-4 px-4 py-1.5 text-sm border-b border-[#1E293B]/60 transition-colors ${
+            isDir ? 'cursor-pointer hover:bg-[#1E293B]/45' : 'hover:bg-[#1E293B]/25'
           }`}
-          style={{ paddingLeft: `${16 + depth * 18}px` }}
+          style={{ paddingLeft: `${16 + depth * 20}px` }}
         >
+          {depth > 0 && (
+            <>
+              <span
+                className="pointer-events-none absolute top-0 bottom-0 border-l border-[#1E293B]"
+                style={{ left: `${8 + (depth - 1) * 20 + 6}px` }}
+              />
+              <span
+                className="pointer-events-none absolute top-1/2 border-t border-[#1E293B]"
+                style={{ left: `${8 + (depth - 1) * 20 + 6}px`, width: '10px' }}
+              />
+            </>
+          )}
           <div className="flex items-center gap-2 min-w-0">
-            <span className="w-3 text-[#243B53] font-mono text-xs">{icon}</span>
-            <span className={`truncate ${isDir ? 'font-medium text-[#161616]' : 'text-[#374151]'}`}>
+            {isDir ? (
+              <span
+                className={`inline-block w-3 text-[#22D3EE] text-[10px] transition-transform duration-150 ${
+                  isOpen ? 'rotate-90' : ''
+                }`}
+              >
+                ▶
+              </span>
+            ) : (
+              <span className={`inline-block w-3 text-center font-mono text-xs ${typeColor}`}>
+                {node.type === 'symlink' ? '↗' : '•'}
+              </span>
+            )}
+            <span
+              className={`truncate font-mono text-xs sm:text-sm ${
+                isDir ? 'font-medium text-[#F1F5F9]' : node.type === 'symlink' ? 'text-[#C4B5FD]' : 'text-[#CBD5E1]'
+              }`}
+            >
               {node.name}
             </span>
-            {isLoading && <span className="text-xs text-[#6B7280]">loading…</span>}
+            {isLoading && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#22D3EE]">
+                <span className="inline-block w-2.5 h-2.5 rounded-full border-2 border-[#22D3EE]/30 border-t-[#22D3EE] animate-spin" />
+                loading
+              </span>
+            )}
+            {errMsg && (
+              <span className="text-[11px] font-mono text-[#F43F5E]">({errMsg})</span>
+            )}
+            {isDir && node.loaded && !hasKids && !isLoading && (
+              <span className="text-[11px] font-mono text-[#64748B]">(empty)</span>
+            )}
           </div>
-          <div className="flex items-center gap-6 shrink-0 text-xs text-[#4B5563] tabular-nums">
-            <span className="hidden sm:inline font-mono">{node.mode}</span>
-            <span className="w-20 text-right">{formatBytes(node.size)}</span>
-            <span className="hidden md:inline w-36 text-right">{formatTime(node.mtime)}</span>
+          <div className="flex items-center gap-6 shrink-0 text-xs font-mono text-[#94A3B8] tabular-nums">
+            <span className="hidden sm:inline text-[#64748B]">{node.mode}</span>
+            <span className={`w-20 text-right ${isDir ? 'text-[#F59E0B]' : 'text-[#CBD5E1]'}`}>
+              {formatBytes(node.size)}
+            </span>
+            <span className="hidden md:inline w-40 text-right text-[#64748B]">
+              {formatTime(node.mtime)}
+            </span>
           </div>
         </div>
-        {isDir && isOpen && node.children && node.children.length > 0 && (
-          <div>{sortNodes(node.children).map((c) => renderNode(c, depth + 1))}</div>
+        {isDir && (
+          <div className="tree-collapse" data-open={isOpen && hasKids ? 'true' : 'false'}>
+            <div className="tree-collapse-inner">
+              {hasKids && sortNodes(node.children!).map((c) => renderNode(c, depth + 1))}
+            </div>
+          </div>
         )}
       </div>
     )
@@ -191,51 +283,67 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
 
   return (
     <section className="space-y-4">
-      <div className="bg-[#FFFFFF] border border-[#E5E3DC] rounded-lg px-5 py-4 space-y-3">
+      <div className="cockpit-card rounded-xl px-5 py-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-4 text-xs text-[#243B53] tabular-nums">
-            <span className="uppercase tracking-wider font-semibold">Filesystem Map</span>
+          <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
+            <span className="uppercase tracking-[0.16em] text-[#22D3EE] font-semibold">
+              NVMe / Filesystem Map
+            </span>
             {summary && (
               <>
-                <span>{summary.totalDirs.toLocaleString()} dirs</span>
-                <span>{summary.totalFiles.toLocaleString()} files</span>
-                <span>{formatBytes(summary.totalBytes)}</span>
-                <span className="text-[#6B7280]">Last scan: {formatTime(summary.generatedAt)}</span>
+                <span className="text-[#F1F5F9]">{summary.totalDirs.toLocaleString()} dirs</span>
+                <span className="text-[#F1F5F9]">{summary.totalFiles.toLocaleString()} files</span>
+                <span className="text-[#A78BFA]">{formatBytes(summary.totalBytes)}</span>
+                <span className="text-[#64748B]">Last scan: {formatTime(summary.generatedAt)}</span>
               </>
             )}
           </div>
           <button
             onClick={() => void handleRescan()}
             disabled={rescanning}
-            className="rounded-md bg-[#1E3A5F] hover:bg-[#243B53] disabled:opacity-50 text-white text-xs font-medium px-3 py-1.5"
+            className="rounded-md bg-[#22D3EE]/15 hover:bg-[#22D3EE]/25 border border-[#22D3EE]/40 disabled:opacity-50 text-[#22D3EE] text-xs font-mono font-medium px-3 py-1.5 transition-colors"
           >
             {rescanning ? 'Starting…' : 'Rescan'}
           </button>
         </div>
 
         {summary?.partitions && summary.partitions.length > 0 && (
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {summary.partitions.map((p) => {
               const pct = p.total > 0 ? Math.min(100, (p.used / p.total) * 100) : 0
+              const barColor =
+                pct >= 90 ? '#F43F5E' : pct >= 75 ? '#F59E0B' : '#22D3EE'
+              const isSelected = normalizePath(rootPath) === normalizePath(p.mountpoint)
               return (
                 <button
                   key={p.mountpoint}
                   onClick={() => setRootPath(p.mountpoint)}
-                  className={`text-left border rounded-md px-3 py-1.5 text-xs transition-colors ${
-                    rootPath === p.mountpoint
-                      ? 'border-[#1E3A5F] bg-[#F8F7F4]'
-                      : 'border-[#E5E3DC] hover:bg-[#F8F7F4]'
+                  className={`text-left rounded-lg border px-4 py-3 transition-all ${
+                    isSelected
+                      ? 'border-[#22D3EE]/60 bg-[#22D3EE]/10 shadow-[0_0_20px_-10px_rgba(34,211,238,0.5)]'
+                      : 'border-[#1E293B] bg-[#090B10]/70 hover:border-[#334155]'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-medium text-[#161616]">{p.mountpoint}</span>
-                    <span className="text-[#6B7280]">{p.fstype}</span>
+                  <div className="flex items-center justify-between gap-2 font-mono text-xs">
+                    <span className="font-semibold text-[#F1F5F9] truncate">{p.mountpoint}</span>
+                    <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-[#1E293B] text-[#94A3B8]">
+                      {p.fstype}
+                    </span>
                   </div>
-                  <div className="mt-1 h-1.5 w-32 bg-[#EFECE6] rounded-full overflow-hidden">
-                    <div className="h-full bg-[#1E3A5F]" style={{ width: `${pct}%` }} />
+                  <div className="mt-2.5 h-1.5 w-full bg-[#1E293B] rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor: barColor,
+                        boxShadow: `0 0 8px ${barColor}`,
+                      }}
+                    />
                   </div>
-                  <div className="mt-0.5 text-[10px] text-[#6B7280] tabular-nums">
-                    {formatBytes(p.used)} / {formatBytes(p.total)}
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#94A3B8]">
+                    <span>{formatBytes(p.used)} used</span>
+                    <span style={{ color: barColor }}>{pct.toFixed(1)}%</span>
+                    <span>{formatBytes(p.total)}</span>
                   </div>
                 </button>
               )
@@ -243,18 +351,18 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
           </div>
         )}
 
-        {statusMsg && <p className="text-xs text-[#243B53]">{statusMsg}</p>}
+        {statusMsg && <p className="text-xs font-mono text-[#22D3EE]">{statusMsg}</p>}
       </div>
 
-      <div className="bg-[#FFFFFF] border border-[#E5E3DC] rounded-lg overflow-hidden">
-        <div className="px-5 py-3 border-b border-[#E5E3DC] flex flex-wrap items-center justify-between gap-3">
+      <div className="cockpit-card rounded-xl overflow-hidden">
+        <div className="px-5 py-3 border-b border-[#1E293B] flex flex-wrap items-center justify-between gap-3 bg-[#0D111A]/60">
           <div className="flex flex-wrap items-center gap-1 text-xs font-mono">
             {breadcrumbs.map((bc, idx) => (
               <span key={bc} className="flex items-center gap-1">
-                {idx > 0 && <span className="text-[#9CA3AF]">/</span>}
+                {idx > 0 && <span className="text-[#475569]">/</span>}
                 <button
                   onClick={() => setRootPath(bc)}
-                  className="text-[#1E3A5F] hover:underline"
+                  className="text-[#22D3EE] hover:text-white transition-colors"
                 >
                   {bc === '/' ? '/' : bc.split('/').pop()}
                 </button>
@@ -267,11 +375,11 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
               placeholder="Filter loaded entries…"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              className="w-48 rounded-md border border-[#D4D1C7] px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]"
+              className="w-48 rounded-md bg-[#090B10] border border-[#1E293B] px-2.5 py-1 text-xs font-mono text-[#F1F5F9] placeholder-[#64748B] focus:outline-none focus:border-[#22D3EE]"
             />
             <button
               onClick={() => setSortBy((s) => (s === 'name' ? 'size' : 'name'))}
-              className="rounded-md border border-[#D4D1C7] px-2.5 py-1 text-xs text-[#243B53]"
+              className="rounded-md bg-[#090B10] border border-[#1E293B] hover:border-[#334155] px-2.5 py-1 text-xs font-mono text-[#94A3B8]"
             >
               Sort: {sortBy === 'name' ? 'Name' : 'Size'}
             </button>
@@ -281,7 +389,9 @@ export default function FilesTab({ apiFetch }: FilesTabProps) {
           {tree ? (
             renderNode(tree, 0)
           ) : (
-            <p className="px-5 py-6 text-sm text-[#6B7280]">No filesystem snapshot loaded yet.</p>
+            <p className="px-5 py-6 text-sm font-mono text-[#64748B]">
+              No filesystem snapshot loaded yet.
+            </p>
           )}
         </div>
       </div>

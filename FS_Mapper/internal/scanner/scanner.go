@@ -243,7 +243,9 @@ func Scan(ctx context.Context, cfg Config, prev *Snapshot) (*Snapshot, error) {
 }
 
 // DetectPartitions reads <root>/proc/mounts (falling back to /proc/mounts) and
-// returns disk usage stats for real mounted filesystems.
+// returns disk usage stats for real mounted host block partitions, skipping
+// single-file bind mounts (e.g. /etc/hostname, /etc/hosts, /etc/resolv.conf)
+// and pseudo-filesystems.
 func DetectPartitions(root string) []Partition {
 	mountsPath := filepath.Join(root, "proc", "mounts")
 	f, err := os.Open(mountsPath)
@@ -255,7 +257,8 @@ func DetectPartitions(root string) []Partition {
 	}
 	defer f.Close()
 
-	seen := make(map[string]bool)
+	seenMount := make(map[string]bool)
+	seenDev := make(map[string]bool)
 	var parts []Partition
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -263,19 +266,30 @@ func DetectPartitions(root string) []Partition {
 		if len(fields) < 3 {
 			continue
 		}
+		dev := fields[0]
 		mnt := fields[1]
 		fstype := fields[2]
 		if pseudoFSTypes[fstype] || strings.HasPrefix(fstype, "fuse.") {
 			continue
 		}
-		if seen[mnt] {
+		if isSingleFileBindMount(mnt) {
 			continue
 		}
-		seen[mnt] = true
+		if seenMount[mnt] {
+			continue
+		}
+		// Deduplicate multiple bind mounts of the same block device (keep first/primary).
+		if strings.HasPrefix(dev, "/dev/") && seenDev[dev] {
+			continue
+		}
 
 		statPath := mnt
 		if root != "/" && root != "" {
 			statPath = filepath.Join(root, strings.TrimPrefix(mnt, "/"))
+		}
+		info, statErr := os.Stat(statPath)
+		if statErr != nil || !info.IsDir() {
+			continue
 		}
 		var st syscall.Statfs_t
 		if err := syscall.Statfs(statPath, &st); err != nil {
@@ -284,6 +298,10 @@ func DetectPartitions(root string) []Partition {
 		total := st.Blocks * uint64(st.Bsize)
 		if total == 0 {
 			continue
+		}
+		seenMount[mnt] = true
+		if strings.HasPrefix(dev, "/dev/") {
+			seenDev[dev] = true
 		}
 		avail := st.Bavail * uint64(st.Bsize)
 		free := st.Bfree * uint64(st.Bsize)
@@ -303,6 +321,17 @@ func DetectPartitions(root string) []Partition {
 		return parts[i].MountPoint < parts[j].MountPoint
 	})
 	return parts
+}
+
+func isSingleFileBindMount(mnt string) bool {
+	switch mnt {
+	case "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/etc/machine-id":
+		return true
+	}
+	if strings.HasPrefix(mnt, "/hostfs") || strings.HasPrefix(mnt, "/data/fs-map") {
+		return true
+	}
+	return false
 }
 
 func computeDiff(prev *Snapshot, curr map[string]struct{}, maxSample int) DiffSummary {

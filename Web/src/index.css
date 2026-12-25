@@ -3,9 +3,78 @@
 @tailwind utilities;
 
 @layer base {
+  html,
   body {
-    background-color: #F8F7F4;
-    color: #161616;
+    background-color: #090B10;
+    color: #F1F5F9;
     font-feature-settings: "tnum" on, "lnum" on;
   }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+.cockpit-card {
+  background: linear-gradient(180deg, rgba(17, 22, 33, 0.96) 0%, rgba(13, 17, 26, 0.96) 100%);
+  border: 1px solid #1E293B;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.cockpit-card:hover {
+  border-color: rgba(34, 211, 238, 0.35);
+  box-shadow: 0 0 24px -10px rgba(34, 211, 238, 0.25);
+}
+
+/* Smooth animated tree expand/collapse */
+.tree-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 200ms ease, opacity 180ms ease;
+}
+
+.tree-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.tree-collapse-inner {
+  overflow: hidden;
+}
+
+@keyframes nodeReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tree-reveal {
+  animation: nodeReveal 180ms ease both;
+}
+
+/* Custom subtle dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #090B10;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1E293B;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
 }
