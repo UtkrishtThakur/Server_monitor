@@ -328,8 +328,10 @@ func isSingleFileBindMount(mnt string) bool {
 	case "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/etc/machine-id":
 		return true
 	}
-	if strings.HasPrefix(mnt, "/hostfs") || strings.HasPrefix(mnt, "/data/fs-map") {
-		return true
+	for _, prefix := range []string{"/hostfs", "/data/fs-map", "/var/lib/docker", "/snap"} {
+		if mnt == prefix || strings.HasPrefix(mnt, prefix+"/") {
+			return true
+		}
 	}
 	return false
 }

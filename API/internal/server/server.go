@@ -4,11 +4,13 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -24,7 +26,7 @@ import (
 var PresetQueries = map[string]string{
 	"cpu":       `100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)`,
 	"memory":    `(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100`,
-	"disk":      `(1 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"})) * 100`,
+	"disk":      `avg by (mountpoint) ((1 - (node_filesystem_avail_bytes{fstype=~"ext4|xfs|btrfs|f2fs|zfs",mountpoint!~"/boot.*|/var/lib/docker.*|/snap.*"} / node_filesystem_size_bytes{fstype=~"ext4|xfs|btrfs|f2fs|zfs",mountpoint!~"/boot.*|/var/lib/docker.*|/snap.*"})) * 100)`,
 	"network":   `sum by (device) (rate(node_network_receive_bytes_total[5m]) + rate(node_network_transmit_bytes_total[5m]))`,
 	"processes": `sum by (groupname) (namedprocess_namegroup_num_procs)`,
 }
@@ -70,7 +72,10 @@ type PortEntry struct {
 type ContainerEntry struct {
 	Name        string  `json:"name"`
 	ID          string  `json:"id"`
+	ShortID     string  `json:"shortId,omitempty"`
 	Image       string  `json:"image"`
+	Project     string  `json:"project,omitempty"`
+	State       string  `json:"state,omitempty"`
 	CPUPercent  float64 `json:"cpu_percent"`
 	MemoryBytes float64 `json:"memory_bytes"`
 	RxBytes     float64 `json:"rx_bytes"`
@@ -78,13 +83,23 @@ type ContainerEntry struct {
 	LastSeen    float64 `json:"last_seen"`
 }
 
+type dockerMeta struct {
+	ShortID string
+	Name    string
+	Image   string
+	Project string
+	State   string
+}
+
 // Server serves the Server Monitoring control plane HTTP API.
 type Server struct {
-	auth        *auth.Manager
-	prom        *prom.Client
-	fsMapperURL string
-	fsClient    *http.Client
-	mux         *http.ServeMux
+	auth           *auth.Manager
+	prom           *prom.Client
+	fsMapperURL    string
+	fsClient       *http.Client
+	dockerProxyURL string
+	dockerClient   *http.Client
+	mux            *http.ServeMux
 }
 
 // New constructs a Server with all public and protected routes registered.
@@ -93,12 +108,18 @@ func New(authMgr *auth.Manager, promClient *prom.Client, fsMapperURL ...string) 
 	if len(fsMapperURL) > 0 && strings.TrimSpace(fsMapperURL[0]) != "" {
 		mapper = strings.TrimRight(strings.TrimSpace(fsMapperURL[0]), "/")
 	}
+	dockerProxy := strings.TrimRight(strings.TrimSpace(os.Getenv("DOCKER_PROXY_URL")), "/")
+	if dockerProxy == "" {
+		dockerProxy = "http://docker-proxy:2375"
+	}
 	s := &Server{
-		auth:        authMgr,
-		prom:        promClient,
-		fsMapperURL: mapper,
-		fsClient:    &http.Client{Timeout: 10 * time.Second},
-		mux:         http.NewServeMux(),
+		auth:           authMgr,
+		prom:           promClient,
+		fsMapperURL:    mapper,
+		fsClient:       &http.Client{Timeout: 10 * time.Second},
+		dockerProxyURL: dockerProxy,
+		dockerClient:   &http.Client{Timeout: 2 * time.Second},
+		mux:            http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -227,6 +248,59 @@ func (s *Server) handlePorts(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) fetchDockerMetadata(ctx context.Context) map[string]dockerMeta {
+	result := make(map[string]dockerMeta)
+	if s.dockerProxyURL == "" || s.dockerClient == nil {
+		return result
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.dockerProxyURL+"/containers/json?all=1", nil)
+	if err != nil {
+		return result
+	}
+	resp, err := s.dockerClient.Do(req)
+	if err != nil {
+		return result
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return result
+	}
+	var raw []struct {
+		ID     string            `json:"Id"`
+		Names  []string          `json:"Names"`
+		Image  string            `json:"Image"`
+		State  string            `json:"State"`
+		Labels map[string]string `json:"Labels"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&raw); err != nil {
+		return result
+	}
+	for _, c := range raw {
+		shortID := c.ID
+		if len(shortID) > 12 {
+			shortID = shortID[:12]
+		}
+		name := shortID
+		if len(c.Names) > 0 && strings.TrimSpace(c.Names[0]) != "" {
+			name = strings.TrimPrefix(strings.TrimSpace(c.Names[0]), "/")
+		}
+		meta := dockerMeta{
+			ShortID: shortID,
+			Name:    name,
+			Image:   c.Image,
+			Project: c.Labels["com.docker.compose.project"],
+			State:   c.State,
+		}
+		if shortID != "" {
+			result[shortID] = meta
+		}
+		if c.ID != "" {
+			result[c.ID] = meta
+		}
+	}
+	return result
+}
+
 func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	useScopeFallback := false
@@ -250,31 +324,70 @@ func (s *Server) handleContainers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	keyFor := func(labels map[string]string) string {
-		if !useScopeFallback {
-			return strings.TrimSpace(labels["name"])
-		}
-		id := strings.TrimSpace(labels["id"])
+	shortIDFromScope := func(id string) string {
+		id = strings.TrimSpace(id)
 		if strings.HasPrefix(id, "/system.slice/docker-") && strings.HasSuffix(id, ".scope") {
 			raw := strings.TrimSuffix(strings.TrimPrefix(id, "/system.slice/docker-"), ".scope")
 			if len(raw) > 12 {
-				raw = raw[:12]
+				return raw[:12]
 			}
-			return "docker-" + raw
+			return raw
 		}
 		return ""
 	}
 
+	keyFor := func(labels map[string]string) string {
+		if !useScopeFallback {
+			return strings.TrimSpace(labels["name"])
+		}
+		if sid := shortIDFromScope(labels["id"]); sid != "" {
+			return "docker-" + sid
+		}
+		return ""
+	}
+
+	metaMap := s.fetchDockerMetadata(ctx)
+
 	byName := make(map[string]*ContainerEntry, len(seenSamples))
 	for _, sample := range seenSamples {
-		name := keyFor(sample.Labels)
-		if name == "" || name == "/" {
+		key := keyFor(sample.Labels)
+		if key == "" || key == "/" {
 			continue
 		}
-		byName[name] = &ContainerEntry{
+		sid := shortIDFromScope(sample.Labels["id"])
+		name := key
+		image := sample.Labels["image"]
+		project := ""
+		state := ""
+		if sid != "" {
+			if m, ok := metaMap[sid]; ok {
+				name = m.Name
+				if m.Image != "" {
+					image = m.Image
+				}
+				project = m.Project
+				state = m.State
+			}
+		} else if len(sample.Labels["id"]) >= 12 {
+			raw := strings.TrimPrefix(sample.Labels["id"], "/docker/")
+			if len(raw) >= 12 {
+				sid = raw[:12]
+				if m, ok := metaMap[sid]; ok {
+					if m.Image != "" && image == "" {
+						image = m.Image
+					}
+					project = m.Project
+					state = m.State
+				}
+			}
+		}
+		byName[key] = &ContainerEntry{
 			Name:     name,
 			ID:       sample.Labels["id"],
-			Image:    sample.Labels["image"],
+			ShortID:  sid,
+			Image:    image,
+			Project:  project,
+			State:    state,
 			LastSeen: sample.Value,
 		}
 	}

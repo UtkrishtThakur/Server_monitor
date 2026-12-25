@@ -52,8 +52,13 @@ func main() {
 	excludes := strings.Split(*excludesStr, ",")
 	st := store.New(*dataDir)
 	if err := st.Load(); err == nil {
-		if sum := st.Summary(); sum != nil {
-			logger.Printf("loaded existing snapshot (%d dirs, %d files)", sum.TotalDirs, sum.TotalFiles)
+		if snap := st.Snapshot(); snap != nil {
+			// Refresh partitions on startup so stale bind-mount entries from older
+			// snapshots are replaced immediately without waiting for the 24h tick.
+			snap.Summary.Partitions = scanner.DetectPartitions(*rootDir)
+			_ = st.Save(snap)
+			logger.Printf("loaded existing snapshot (%d dirs, %d files, %d partitions)",
+				snap.Summary.TotalDirs, snap.Summary.TotalFiles, len(snap.Summary.Partitions))
 		}
 	}
 
