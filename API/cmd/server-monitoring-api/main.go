@@ -25,15 +25,21 @@ const (
 	version              = "0.1.0"
 	defaultListenAddr    = "127.0.0.1:8081"
 	defaultPrometheusURL = "http://127.0.0.1:9090"
+	defaultFSMapperURL   = "http://fs-mapper:9258"
 	defaultAuthFile      = "/etc/server-monitoring/auth.json"
 	defaultSessionTTL    = 24 * time.Hour
 )
 
 func main() {
+	envFSMapper := os.Getenv("FS_MAPPER_URL")
+	if envFSMapper == "" {
+		envFSMapper = defaultFSMapperURL
+	}
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	setPassword := flag.Bool("set-password", false, "Set or update the admin password in --auth-file and exit")
 	listenAddr := flag.String("listen", defaultListenAddr, "HTTP listen address for the control plane API")
 	promURL := flag.String("prometheus-url", defaultPrometheusURL, "Base URL of the local Prometheus server")
+	fsMapperURL := flag.String("fs-mapper-url", envFSMapper, "Base URL of the internal fs-mapper service")
 	authFile := flag.String("auth-file", defaultAuthFile, "Path to auth.json storing password hash and session secret")
 	secureCookie := flag.Bool("secure-cookie", false, "Set Secure flag on session cookies (enable behind HTTPS)")
 	sessionTTL := flag.Duration("session-ttl", defaultSessionTTL, "Session cookie lifetime")
@@ -68,7 +74,7 @@ func main() {
 	}
 
 	promClient := prom.NewClient(*promURL, &http.Client{Timeout: 5 * time.Second})
-	apiServer := server.New(authMgr, promClient)
+	apiServer := server.New(authMgr, promClient, *fsMapperURL)
 	httpSrv := server.NewHTTPServer(*listenAddr, apiServer.Handler())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -81,10 +81,11 @@ if [[ "${ENABLE_CADVISOR}" == "yes" ]]; then
 fi
 
 if [[ "${DRY_RUN}" == "true" ]]; then
+    echo "[DRY-RUN] Would create ./data/fs-map (owner ${API_UID}:${API_GID}, mode 0750) for fs-mapper snapshots"
     echo "[DRY-RUN] Would write .env (preserving existing overrides) with MONITOR_ROOT=${MONITOR_ROOT}, API_UID=${API_UID}, API_GID=${API_GID}, JOURNAL_GID=${JOURNAL_GID}, DOCKER_GID=${DOCKER_GID}, SECURE_COOKIE=${SECURE_COOKIE}"
     echo "[DRY-RUN] Would prompt for admin password and store Argon2id hash in ${AUTH_FILE} (mode 0600)"
     echo "[DRY-RUN] Would validate: docker compose ${COMPOSE_ARGS[*]:-} config -q"
-    echo "[DRY-RUN] Would run: docker compose ${COMPOSE_ARGS[*]:-} up -d --build"
+    echo "[DRY-RUN] Would run: docker compose ${COMPOSE_ARGS[*]:-} up -d --build (includes fs-mapper)"
     echo "[DRY-RUN] Would wait for http://127.0.0.1:8081/api/v1/health"
     echo "[DRY-RUN] Access via SSH tunnel: ssh -L 8081:127.0.0.1:8081 <user>@<server>"
     echo "[DRY-RUN] Optional systemd install: ./deploy/install-systemd.sh$( [[ "${ENABLE_CADVISOR}" == "yes" ]] && echo " --enable-cadvisor" )"
@@ -105,7 +106,8 @@ if [[ "${PW1}" != "${PW2}" ]]; then
     exit 1
 fi
 
-mkdir -p "${SCRIPT_DIR}/deploy"
+mkdir -p "${SCRIPT_DIR}/deploy" "${SCRIPT_DIR}/data/fs-map"
+chmod 0750 "${SCRIPT_DIR}/data/fs-map"
 if [[ ! -x "${SCRIPT_DIR}/API/bin/server-monitoring-api" ]]; then
     echo "==> Building API binary to hash password..."
     "${SCRIPT_DIR}/API/build.sh" --skip-tests

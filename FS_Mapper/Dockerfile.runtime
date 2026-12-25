@@ -1,0 +1,16 @@
+# Multi-stage runtime image for FS_Mapper (internal :9258 only).
+FROM golang:1.23.6-bookworm AS builder
+
+ENV CGO_ENABLED=0 \
+    GO111MODULE=on
+
+WORKDIR /src
+COPY go.mod ./
+COPY . .
+RUN go build -trimpath -ldflags="-s -w" -o /out/fs-mapper ./cmd/fs-mapper
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /out/fs-mapper /usr/local/bin/fs-mapper
+EXPOSE 9258
+ENTRYPOINT ["/usr/local/bin/fs-mapper"]
+CMD ["--listen=:9258", "--root=/hostfs", "--data-dir=/data/fs-map", "--interval=24h"]

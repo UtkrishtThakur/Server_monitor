@@ -6,7 +6,9 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -78,17 +80,25 @@ type ContainerEntry struct {
 
 // Server serves the Server Monitoring control plane HTTP API.
 type Server struct {
-	auth *auth.Manager
-	prom *prom.Client
-	mux  *http.ServeMux
+	auth        *auth.Manager
+	prom        *prom.Client
+	fsMapperURL string
+	fsClient    *http.Client
+	mux         *http.ServeMux
 }
 
 // New constructs a Server with all public and protected routes registered.
-func New(authMgr *auth.Manager, promClient *prom.Client) *Server {
+func New(authMgr *auth.Manager, promClient *prom.Client, fsMapperURL ...string) *Server {
+	mapper := "http://fs-mapper:9258"
+	if len(fsMapperURL) > 0 && strings.TrimSpace(fsMapperURL[0]) != "" {
+		mapper = strings.TrimRight(strings.TrimSpace(fsMapperURL[0]), "/")
+	}
 	s := &Server{
-		auth: authMgr,
-		prom: promClient,
-		mux:  http.NewServeMux(),
+		auth:        authMgr,
+		prom:        promClient,
+		fsMapperURL: mapper,
+		fsClient:    &http.Client{Timeout: 10 * time.Second},
+		mux:         http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -128,6 +138,10 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/v1/metrics/query", s.requireAuth(http.HandlerFunc(s.handleMetricsQuery)))
 	s.mux.Handle("GET /api/v1/metrics/range", s.requireAuth(http.HandlerFunc(s.handleMetricsRange)))
 	s.mux.Handle("GET /api/v1/logs/stream", s.requireAuth(http.HandlerFunc(s.handleLogsStream)))
+	s.mux.Handle("GET /api/v1/fs/summary", s.requireAuth(http.HandlerFunc(s.handleFSSummary)))
+	s.mux.Handle("GET /api/v1/fs/tree", s.requireAuth(http.HandlerFunc(s.handleFSTree)))
+	s.mux.Handle("GET /api/v1/fs/children", s.requireAuth(http.HandlerFunc(s.handleFSChildren)))
+	s.mux.Handle("POST /api/v1/fs/rescan", s.requireAuth(http.HandlerFunc(s.handleFSRescan)))
 
 	// Embedded React SPA (Web/dist copied into internal/server/dist at Docker build time)
 	s.mux.Handle("/", uiHandler())
@@ -477,6 +491,54 @@ func (s *Server) handleLogsStream(w http.ResponseWriter, r *http.Request) {
 			emitError("journalctl exited: " + waitErr.Error())
 		}
 	}
+}
+
+func (s *Server) proxyFS(w http.ResponseWriter, r *http.Request, method, endpoint string, q url.Values) {
+	target := s.fsMapperURL + endpoint
+	if len(q) > 0 {
+		target += "?" + q.Encode()
+	}
+	req, err := http.NewRequestWithContext(r.Context(), method, target, nil)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to build fs-mapper request"})
+		return
+	}
+	resp, err := s.fsClient.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "fs-mapper unavailable"})
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 8*1024*1024))
+}
+
+func (s *Server) handleFSSummary(w http.ResponseWriter, r *http.Request) {
+	s.proxyFS(w, r, http.MethodGet, "/api/fs/summary", nil)
+}
+
+func (s *Server) handleFSTree(w http.ResponseWriter, r *http.Request) {
+	q := url.Values{}
+	if p := r.URL.Query().Get("path"); p != "" {
+		q.Set("path", p)
+	}
+	if d := r.URL.Query().Get("depth"); d != "" {
+		q.Set("depth", d)
+	}
+	s.proxyFS(w, r, http.MethodGet, "/api/fs/tree", q)
+}
+
+func (s *Server) handleFSChildren(w http.ResponseWriter, r *http.Request) {
+	q := url.Values{}
+	if p := r.URL.Query().Get("path"); p != "" {
+		q.Set("path", p)
+	}
+	s.proxyFS(w, r, http.MethodGet, "/api/fs/children", q)
+}
+
+func (s *Server) handleFSRescan(w http.ResponseWriter, r *http.Request) {
+	s.proxyFS(w, r, http.MethodPost, "/api/fs/rescan", nil)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

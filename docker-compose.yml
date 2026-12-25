@@ -95,6 +95,33 @@ services:
       - apparmor:unconfined
     read_only: true
 
+  fs-mapper:
+    build:
+      context: ./FS_Mapper
+      dockerfile: Dockerfile.runtime
+    container_name: server-monitoring-fs-mapper
+    restart: unless-stopped
+    user: "${API_UID:-1000}:${API_GID:-1000}"
+    environment:
+      - SCAN_INTERVAL=${FS_MAP_SCAN_INTERVAL:-24h}
+      - FS_MAP_ROOT=/hostfs
+      - FS_MAP_DATA_DIR=/data/fs-map
+      - FS_MAP_EXCLUDES=${FS_MAP_EXCLUDES:-/proc,/sys,/dev,/run,/tmp,/var/lib/docker/overlay2,/var/lib/containerd}
+    expose:
+      - "9258"
+    volumes:
+      - ${FS_MAP_HOST_ROOT:-/}:/hostfs:ro
+      - ./data/fs-map:/data/fs-map:rw
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_READ_SEARCH
+    read_only: true
+    networks:
+      - server-monitoring-net
+
   api:
     build:
       context: .
@@ -106,6 +133,9 @@ services:
       - "${JOURNAL_GID:-101}"
     depends_on:
       - prometheus
+      - fs-mapper
+    environment:
+      - FS_MAPPER_URL=http://fs-mapper:9258
     command:
       - "--listen=0.0.0.0:8081"
       - "--prometheus-url=http://prometheus:9090"

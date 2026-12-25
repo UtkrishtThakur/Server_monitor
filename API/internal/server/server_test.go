@@ -338,3 +338,70 @@ func TestContainersEndpoint(t *testing.T) {
 		t.Fatalf("expected cadvisor_up=false and empty slice, got %+v", downPayload)
 	}
 }
+
+func TestFSProxyRoutes(t *testing.T) {
+	mockFS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/fs/summary":
+			_, _ = w.Write([]byte(`{"generatedAt":1700000000,"totalDirs":2,"totalFiles":5}`))
+		case "/api/fs/tree":
+			_, _ = w.Write([]byte(`{"name":"/","path":"/","type":"dir","hasChildren":true}`))
+		case "/api/fs/children":
+			_, _ = w.Write([]byte(`{"path":"/opt","children":[]}`))
+		case "/api/fs/rescan":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"scan started"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockFS.Close()
+
+	authPath := filepath.Join(t.TempDir(), "auth.json")
+	if err := auth.SavePassword(authPath, "test-pass"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := auth.LoadConfig(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := auth.NewManager(cfg, time.Hour, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(New(mgr, prom.NewClient("http://127.0.0.1:1", nil), mockFS.URL).Handler())
+	defer srv.Close()
+
+	// Unauthenticated -> 401
+	unauth, err := http.Get(srv.URL + "/api/v1/fs/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /fs/summary = %d, want 401", unauth.StatusCode)
+	}
+
+	cookie := loginCookie(t, srv.URL, "test-pass")
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{http.MethodGet, "/api/v1/fs/summary", http.StatusOK},
+		{http.MethodGet, "/api/v1/fs/tree?path=/&depth=3", http.StatusOK},
+		{http.MethodGet, "/api/v1/fs/children?path=/opt", http.StatusOK},
+		{http.MethodPost, "/api/v1/fs/rescan", http.StatusAccepted},
+	} {
+		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
+		req.AddCookie(cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, resp.StatusCode, tc.want)
+		}
+	}
+}

@@ -25,6 +25,7 @@ type StackVersions struct {
 	Cadvisor        ComponentRelease
 	ProcessExporter ComponentRelease
 	PortViewer      ComponentRelease
+	FSMapper        ComponentRelease
 	Prometheus      ComponentRelease
 	RetentionTime   string
 }
@@ -78,6 +79,17 @@ var Versions = StackVersions{
 		Port:           9257,
 		ServiceAccount: "port-viewer",
 		ServiceName:    "server-monitoring-port-viewer",
+	},
+	FSMapper: ComponentRelease{
+		Name:           "FS Mapper",
+		Version:        "0.1.0",
+		Label:          "v0.1.0",
+		IsLTS:          false,
+		UpstreamSource: "local:FS_Mapper",
+		ListenAddr:     "127.0.0.1:9258",
+		Port:           9258,
+		ServiceAccount: "fs-mapper",
+		ServiceName:    "server-monitoring-fs-mapper",
 	},
 	Prometheus: ComponentRelease{
 		Name:           "Prometheus",

@@ -10,3 +10,8 @@ Web/dist/
 # Backups / temporary files
 *.bak.*
 *.tmp
+
+# FS_Mapper runtime snapshots and compiled binary
+data/fs-map/*.json
+data/fs-map/.*.tmp
+FS_Mapper/bin/

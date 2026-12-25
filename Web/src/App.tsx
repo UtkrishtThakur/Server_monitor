@@ -1,7 +1,8 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import LiveChart, { ChartUnit, RangeSeries } from './components/LiveChart'
+import FilesTab from './components/FilesTab'
 
-type Tab = 'overview' | 'ports' | 'containers' | 'status' | 'logs'
+type Tab = 'overview' | 'ports' | 'containers' | 'files' | 'status' | 'logs'
 type TimeWindow = '5m' | '15m' | '1h' | '6h'
 
 interface ContainerEntry {
@@ -331,7 +332,7 @@ export default function App() {
             <h1 className="text-xl font-semibold tracking-tight">Server Monitoring</h1>
           </div>
           <nav className="flex items-center gap-1">
-            {(['overview', 'ports', 'containers', 'status', 'logs'] as Tab[]).map((item) => (
+            {(['overview', 'ports', 'containers', 'files', 'status', 'logs'] as Tab[]).map((item) => (
               <button
                 key={item}
                 onClick={() => setTab(item)}
@@ -561,6 +562,8 @@ export default function App() {
             )}
           </section>
         )}
+
+        {tab === 'files' && <FilesTab apiFetch={apiFetch} />}
 
         {tab === 'status' && (
           <section className="bg-[#FFFFFF] border border-[#E5E3DC] rounded-lg overflow-hidden">
